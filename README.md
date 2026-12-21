@@ -13,35 +13,47 @@ newest talks first and refreshes itself.
 
 ## Coverage
 
-On 21 December 2026 the live channel check (`python -m cbtalks check-sources`)
-found a real talk by the head in office on **18 of 20** channels.
+An office counts as **live-verified** only when one reading of its channel
+showed both a talk credited to the head in office and an entry credibly left
+out (a deputy's talk, a notice, a press release). On 21 December 2026 the live
+channel check (`python -m cbtalks check-sources`) verified **14 of 20**
+offices. Four channels showed the head's talks but nothing left out (head
+only), and two are not read.
 
-| Office | Bank | Channel read | Publication time the channel states |
-| --- | --- | --- | --- |
-| United States | Federal Reserve Board | speeches and testimony feed (Board members only) | exact, to the minute |
-| United Kingdom | Bank of England | speeches feed | exact, to the minute |
-| Euro area | European Central Bank | press feed | exact, to the minute |
-| Canada | Bank of Canada | speeches feed | exact, to the second |
-| Germany | Deutsche Bundesbank | speeches page | day of the speech only |
-| France | Banque de France | Governor's interventions page | date only |
-| Italy | Banca d'Italia | Governor's speeches index | day of the speech only |
-| India | Reserve Bank of India | speeches page | date only |
-| Japan | Bank of Japan | speeches and press conferences page | date, or day of the speech |
-| Mexico | Banco de México | speeches page | day of the speech only |
-| China | People's Bank of China | - | **not read**: its robots.txt admits one search engine only |
-| Argentina | Banco Central de la República Argentina | news page | date only |
-| Australia | Reserve Bank of Australia | speeches page | exact, to the minute |
-| Brazil | Banco Central do Brasil | the speeches page's own data service | exact, to the second |
-| Russia | Bank of Russia | events feed | exact, to the minute |
-| Saudi Arabia | Saudi Central Bank | - | **not read**: its page draws the list by script; no public listing found |
-| South Africa | South African Reserve Bank | the speeches page's search service | date only |
-| South Korea | Bank of Korea | the speeches page's list | date only |
-| Türkiye | Central Bank of the Republic of Türkiye | Governor's speeches feed | date only (the feed states no zone) |
-| Indonesia | Bank Indonesia | Board of Governors' speeches page | date only |
+| Office | Bank | Channel read | Live check | Publication time the channel states |
+| --- | --- | --- | --- | --- |
+| United States | Federal Reserve Board | speeches and testimony feed (Board members only) | verified | exact, to the minute |
+| United Kingdom | Bank of England | speeches feed | verified | exact, to the minute |
+| Euro area | European Central Bank | press feed | verified | exact, to the minute |
+| Canada | Bank of Canada | speeches feeds in English and French | head only | speech texts exact, to the second; webcasts date only |
+| Germany | Deutsche Bundesbank | speeches page | verified | none: day of the speech only |
+| France | Banque de France | Governor's interventions page | verified | date only |
+| Italy | Banca d'Italia | Governor's speeches index | head only | none: day of the speech only |
+| India | Reserve Bank of India | speeches page | verified | date only; the title gives the day of the speech |
+| Japan | Bank of Japan | speeches and press conferences page | verified | date, or day of the speech only |
+| Mexico | Banco de México | speeches page | verified | none: day of the speech only |
+| China | People's Bank of China | - | **not read** | its robots.txt admits one search engine only |
+| Argentina | Banco Central de la República Argentina | news page | verified | date only |
+| Australia | Reserve Bank of Australia | speeches page | verified | none: the list gives when the talk began, not when it was posted |
+| Brazil | Banco Central do Brasil | the speeches page's own data service | verified | exact, to the second |
+| Russia | Bank of Russia | events feed | verified | exact, to the minute |
+| Saudi Arabia | Saudi Central Bank | - | **not read** | its page draws the list by script; no public listing found |
+| South Africa | South African Reserve Bank | the speeches page's search service | verified | date only |
+| South Korea | Bank of Korea | the speeches page's list | verified | date only |
+| Türkiye | Central Bank of the Republic of Türkiye | Governor's speeches feed | head only | date only (the feed states no zone) |
+| Indonesia | Bank Indonesia | Board of Governors' speeches page | head only | date only |
 
-Only talks whose channel states an exact time with a known zone can be
-measured against the freshness target; the rest are listed with the date the
-bank gave and counted separately (see Freshness).
+Only talks whose channel states an exact publication time with a known zone
+can be measured against the freshness target: today those of the Federal
+Reserve, the Bank of England, the ECB, the Bank of Canada (speech texts, while
+the times the feed writes in words confirm its clock), Banco Central do Brasil
+and the Bank of Russia. The rest are listed with the date the bank gave and
+counted separately (see Freshness). The time a talk began or a webcast was
+announced for is never used as a publication time.
+
+The Federal Reserve Chair's press conferences after policy meetings are
+published on the monetary policy pages, not in the speeches feed, and are not
+read.
 
 ## Requirements
 
@@ -62,6 +74,10 @@ python -m cbtalks serve --port 8765    # page only; it never writes
 Stop any of them with Ctrl+C, or by ending the process. Every reading is
 stored in one transaction, so stopping at any moment leaves the data whole,
 and a restart carries on without duplicating talks.
+
+`serve` opens the data file read-only and never creates it: until the worker
+has created it, the page and `/healthz` answer 503. `run` starts the page
+first and stops before the worker starts if the port is taken.
 
 `serve` and `run` listen on 127.0.0.1 only. Pass `--host 0.0.0.0` to let other
 machines on your network open the page; it has no sign-in.
@@ -124,30 +140,42 @@ stale, 1 otherwise. The page serves the same check at `GET /healthz`
 | State | Meaning |
 | --- | --- |
 | healthy | the channel was read successfully within the last three check intervals (15 minutes) |
-| quiet | healthy, but no talk by the head has appeared for 14 days |
+| quiet | healthy, but the head's newest talk is more than 14 days old, by the date the bank gives it |
 | stale | no successful reading for more than three check intervals |
 | blocked | the bank refuses the tracker (HTTP 401, 403 or 451, or robots.txt) |
-| unverified | the office has no channel, or its channel has never been read successfully |
+| unverified | the office has no channel, its channel has never been read successfully, or no reading has yet shown both a talk by the head and an entry credibly left out |
+
+Each channel also reports its daily catch-up: whether the deeper listings were
+read, and **incomplete** when a reading shared no entry with the one before
+and the catch-up has not yet reached back to it, or when the channel has only
+one page to read.
 
 ## Freshness
 
-The target is that a talk shows in the tracker within 15 minutes of the
-bank's own publication time. `python -m cbtalks freshness`, the page's
-freshness panel and `/api/freshness` report, over the last 30 days, overall
-and for each bank:
+The target is that a talk can be read in the tracker within 15 minutes of the
+bank's own publication time, for 95% of measured talks. `python -m cbtalks
+freshness`, the page's freshness panel and `/api/freshness` report, for talks
+published in the last 30 days, overall and for every office, including those
+with no talks yet:
 
-- the share of measured talks shown within 15 minutes, and the 50th and 95th
-  percentile delay (nearest rank);
+- measured and eligible talks, the share shown within 15 minutes against the
+  95% goal and whether the goal is met, and the 50th and 95th percentile delay
+  (nearest rank); the delay runs from publication to the moment the page
+  could show the talk, and the moment the worker first saw it is reported
+  beside it;
 - **insufficient evidence** while fewer than 20 talks are measured;
-- only talks whose channel states an exact time with a known zone are
-  measured; a date is never read as midnight;
-- a talk found by the daily reconciliation, or found late after an outage,
-  counts as a failure;
-- talks without an exact clock, and talks whose stated time comes more than
-  two minutes after the tracker first saw them, are counted separately;
+- only talks whose first material states an exact time with a known zone are
+  measured; a later translation or recording never supplies the clock, and a
+  date is never read as midnight;
+- a talk found by the daily catch-up, or found late after an outage, counts
+  as a failure;
+- talks without an exact clock (counted by when the tracker first saw them),
+  and talks whose stated time comes more than two minutes after the tracker
+  first saw them, are counted separately;
 - where the tracker read a listing just before and just after an entry
   appeared, the width of that window is reported on its own;
-- offices whose channel has never been read successfully are named.
+- the offices live-verified so far, and talks from channels not yet verified,
+  are counted.
 
 ## Who counts as the head
 
@@ -160,7 +188,11 @@ term are excluded. A joint event is credited to the head and keeps the other
 speakers. When a name the registry does not know appears with the head's
 title, or a page names no speaker, the entry is withheld rather than
 guessed. Translations, transcripts, slides and recordings join the talk they
-belong to and do not count as new talks.
+belong to and do not count as new talks; the bank's original is shown once it
+appears, without moving the moment the talk was first seen. A webcast is
+listed only once its page carries a player. When a bank corrects an entry,
+the shown talk follows; an entry corrected to someone other than the head is
+withdrawn.
 
 When a bank's head changes, add the new head with their start date and the
 end date of the previous one in `cbtalks/registry.py`.
@@ -172,11 +204,18 @@ end date of the previous one in `cbtalks/registry.py`.
   contact address to that line.
 - It obeys each site's robots.txt (RFC 9309) and never works around a
   refusal; a refused channel is shown as blocked and checked again hourly.
+  When robots.txt cannot be read for a while (a timeout, 429 or 5xx), nothing
+  else is read from that site until it can, following `Retry-After`.
+- It follows a redirect only to the bank's own sites, one hop at a time, and
+  checks robots.txt and the pause between requests for every hop.
 - It waits at least 5 seconds between requests to the same site, sends
   conditional requests where the site supports them, follows `Retry-After`,
   and backs off after failures, up to one hour between attempts.
+- It reads at most 8 MiB of any answer, and at most 16 MiB once
+  decompressed.
 - Once a day it also reads deeper lists where a bank has them, to find
-  talks the five-minute check missed.
+  talks the five-minute check missed; the first such reading is kept as
+  history, like the first reading of every channel.
 
 ## Checks and tests
 
