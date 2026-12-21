@@ -43,13 +43,16 @@ class Item:
     credit: str  # the speaker credit as the bank wrote it
     published: Published = field(default_factory=Published)
     event_date: Optional[date] = None
-    formats: tuple[str, ...] = ("text",)  # text | pdf | video | audio
-    variant: str = "original"  # original | translation | transcript | recording | slides
+    formats: tuple[str, ...] = ("text",)  # text | pdf | video | audio; empty while nothing is linked
+    # original | version (another language; the source does not say which came
+    # first) | translation | transcript | recording | slides
+    variant: str = "original"
     # Set when the source itself links this entry to another one of the same
     # talk, such as a webcast page naming the speech it carries.
     talk_ref: Optional[str] = None
-    # A recording page only counts once its recording can be played.
-    playable_from: Optional[datetime] = None
+    # Addresses of the same talk's other versions that the source names, such
+    # as a page's link to its version in the other official language.
+    refs: tuple[str, ...] = ()
     upcoming: bool = False  # a scheduled event or stream, not material yet
     extra: dict = field(default_factory=dict)
 
@@ -59,7 +62,8 @@ class Decision:
     """Whether an item is a talk by the head in office, and why."""
 
     accepted: bool
-    outcome: str  # head | non-head | not-talk | notice | upcoming | outside-tenure | ambiguous
+    # head | non-head | not-talk | notice | upcoming | pending | outside-tenure | ambiguous
+    outcome: str
     speaker: str = ""
     role: str = ""
     co_speakers: tuple[str, ...] = ()

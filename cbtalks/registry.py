@@ -32,6 +32,8 @@ OFFICES = [
                             "https://www.federalreserve.gov/feeds/testimony.xml"),
             note="Board members only; Reserve Bank presidents are not in this feed.",
         ),),
+        unread=("The Chair's press conferences after FOMC meetings are published on the monetary "
+                "policy pages, not in this feed, and are not read."),
     ),
     Office(
         id="uk", jurisdiction="United Kingdom", bank="Bank of England", title="Governor",
@@ -53,9 +55,14 @@ OFFICES = [
         id="ca", jurisdiction="Canada", bank="Bank of Canada", title="Governor",
         heads=(Head("Tiff Macklem", ("Tiff Macklem",), D("2020-06-03"),
                     evidence="https://www.bankofcanada.ca/profile/tiff-macklem/"),),
-        head_roles=(r"^governor$",), deputy_roles=(r"deputy governor",),
+        head_roles=(r"^governor$", r"^gouverneure?$"), deputy_roles=(r"deputy governor", r"sous-gouverneur"),
         routes=(Route(id="ca-boc-speeches", url="https://www.bankofcanada.ca/content_type/speeches/feed/",
-                      adapter="boc", language="en", tz="America/Toronto"),),
+                      adapter="boc", language="en", tz="America/Toronto"),
+                # Each page links its version in the other official language,
+                # which joins the two versions of one talk.
+                Route(id="ca-boc-discours", url="https://www.banqueducanada.ca/content_type/discours/feed/",
+                      adapter="boc", language="fr", tz="America/Toronto",
+                      note="The French versions of the same speeches and webcasts.")),
     ),
     Office(
         id="de", jurisdiction="Germany", bank="Deutsche Bundesbank", title="President",
@@ -141,6 +148,8 @@ OFFICES = [
         routes=(Route(id="au-rba-speeches", url="https://www.rba.gov.au/speeches/",
                       adapter="rba", language="en", tz="Australia/Sydney",
                       note="Every talk by the bank's officers, Governor's media conferences included."),),
+        # Testimony entries link Parliament's own transcript.
+        link_hosts=("aph.gov.au",),
     ),
     Office(
         id="br", jurisdiction="Brazil", bank="Banco Central do Brasil", title="Governor",
@@ -149,12 +158,13 @@ OFFICES = [
         head_roles=(r"^presidente$",), deputy_roles=(r"diretor", r"procurador", r"secretário"),
         routes=(Route(id="br-bcb-discursos", url="https://www.bcb.gov.br/api/servico/sitebcb/discursos?ano={year}",
                       adapter="bcb", language="pt", tz="America/Sao_Paulo",
+                      reconcile_urls=("https://www.bcb.gov.br/api/servico/sitebcb/discursos?ano={previous_year}",),
                       note="The list the bank's speeches page loads, one year at a time."),),
     ),
     Office(
         id="ru", jurisdiction="Russia", bank="Bank of Russia", title="Governor",
         # The stem matches the name in every grammatical case.
-        heads=(Head("Elvira Nabiullina", ("Набиуллин", "Nabiullina"), D("2013-06-24"),
+        heads=(Head("Elvira Nabiullina", ("Набиуллин*", "Nabiullina"), D("2013-06-24"),
                     evidence="https://www.cbr.ru/about_br/bor/"),),
         head_roles=(r"^председател",), deputy_roles=(r"заместител",),
         routes=(Route(id="ru-cbr-events", url="https://www.cbr.ru/rss/eventrss",

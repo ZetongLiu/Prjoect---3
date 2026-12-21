@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Optional
+from urllib.parse import urlsplit
 
 from .textutil import fold
 
@@ -25,6 +26,10 @@ class Head:
         if self.until and day > self.until:
             return False
         return True
+
+
+# Video services banks embed or link as the recording of a talk.
+MEDIA_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
 
 
 @dataclass(frozen=True)
@@ -53,7 +58,27 @@ class Office:
     deputy_roles: tuple[str, ...]  # regexes over folded text that name other titles
     routes: tuple[Route, ...] = ()
     gap: str = ""  # why the office has no working route, when it has none
+    # Official channels for the head's talks that no route reads, so the
+    # coverage view can say which talks the tracker cannot see.
+    unread: str = ""
     leadership_url: str = ""
+    # Hosts outside the bank's own sites that its listings link as the
+    # material itself, such as a video service or a parliament's transcripts.
+    link_hosts: tuple[str, ...] = ()
+
+    def sites(self) -> tuple[str, ...]:
+        """The bank's own domains, from its routes, and the hosts its listings link as material."""
+        hosts = {urlsplit(u).hostname or "" for r in self.routes for u in (r.url, *r.reconcile_urls)}
+        own = {h[4:] if h.startswith("www.") else h for h in hosts if h}
+        return tuple(sorted(own | set(MEDIA_HOSTS) | set(self.link_hosts)))
+
+    def links_officially(self, url: str) -> bool:
+        """True for an http(s) address on the bank's sites or a host its listings link as material."""
+        parts = urlsplit(url or "")
+        host = (parts.hostname or "").lower()
+        if parts.scheme not in ("http", "https") or not host:
+            return False
+        return any(host == d or host.endswith("." + d) for d in self.sites())
 
     # Patterns go through the same folding as the text they are matched
     # against, so they can be written with accents and capitals.

@@ -9,16 +9,19 @@ withholds an entry rather than misattribute it. Names, titles and dates are the 
 import dataclasses
 import unittest
 from datetime import date
+from urllib.parse import urljoin
 
 from cbtalks.attribution import decide
 from cbtalks.models import Item, Published
 from cbtalks.registry import REGISTRY
 
 
-def entry(office_id, speakers, day, kind="speech", title="talk"):
-    return Item(route_id=f"{office_id}-test", key=title, url=f"https://example.org/{office_id}", title=title,
+def entry(office_id, speakers, day, kind="speech", title="talk", delivered=True):
+    """A listing entry on the office's own site; delivered=False when the source gives only a posting date."""
+    office = REGISTRY.office(office_id)
+    return Item(route_id=f"{office_id}-test", key=title, url=urljoin(office.routes[0].url, "/talk"), title=title,
                 language="en", kind=kind, credit=", ".join(n for n, _ in speakers),
-                published=Published(local_date=day, precision="date"), event_date=day,
+                published=Published(local_date=day, precision="date"), event_date=day if delivered else None,
                 extra={"speakers": list(speakers)})
 
 
@@ -76,6 +79,60 @@ class Titles(unittest.TestCase):
         # "Deputy Governor" contains "Governor": the deputy pattern must win.
         decision = decide(REGISTRY.office("uk"), entry("uk", [("Sarah Breeden", "Deputy Governor")], date(2026, 12, 1)))
         self.assertEqual(decision.outcome, "non-head")
+
+
+class Names(unittest.TestCase):
+    """Withhold rather than misattribute: a head's name must appear as a whole name in the credit."""
+
+    def test_a_longer_name_that_starts_with_the_heads_name_is_not_the_head(self):
+        # Arnaud Lagardère folds to "arnaud lagardere", which contains "lagarde".
+        decision = decide(REGISTRY.office("ea"), entry("ea", [("Arnaud Lagardère", "")], date(2026, 12, 3)))
+        self.assertEqual(decision.outcome, "non-head")
+
+    def test_a_marked_stem_takes_the_endings_of_every_case(self):
+        # Bank of Russia credits use the genitive: "Интервью Эльвиры Набиуллиной".
+        decision = decide(REGISTRY.office("ru"), entry("ru", [("Эльвиры Набиуллиной", "")], date(2026, 12, 3)))
+        self.assertEqual((decision.outcome, decision.speaker), ("head", "Elvira Nabiullina"))
+
+    def test_a_name_followed_directly_by_its_title_in_japanese_matches(self):
+        decision = decide(REGISTRY.office("jp"), entry("jp", [("植田総裁", "")], date(2026, 12, 3)))
+        self.assertEqual((decision.outcome, decision.speaker), ("head", "Kazuo Ueda"))
+
+    def test_an_entry_that_names_no_speaker_is_withheld_not_excluded(self):
+        decision = decide(REGISTRY.office("za"), entry("za", [("", "")], date(2026, 12, 3)))
+        self.assertEqual((decision.outcome, decision.reason), ("ambiguous", "no speaker named"))
+
+    def test_material_linked_outside_the_banks_sites_is_withheld(self):
+        item = dataclasses.replace(entry("us", [("Warsh", "")], date(2026, 12, 3)),
+                                   url="https://example.org/warsh20261203a.htm")
+        self.assertEqual(decide(REGISTRY.office("us"), item).outcome, "ambiguous")
+
+    def test_a_link_that_is_not_a_web_address_is_withheld(self):
+        item = dataclasses.replace(entry("us", [("Warsh", "")], date(2026, 12, 3)),
+                                   url="javascript:location='https://www.federalreserve.gov/'")
+        self.assertEqual(decide(REGISTRY.office("us"), item).outcome, "ambiguous")
+
+
+class PostingDates(unittest.TestCase):
+    """The Bank of Korea lists only the day it posted a speech; its Governor changed on 2026-04-21."""
+
+    kr = REGISTRY.office("kr")
+
+    def test_a_posting_date_shortly_after_a_change_of_head_cannot_prove_the_term(self):
+        decision = decide(self.kr, entry("kr", [("신현송", "총재")], date(2026, 5, 4), delivered=False))
+        self.assertEqual(decision.outcome, "ambiguous")
+
+    def test_the_title_alone_near_a_change_of_head_is_withheld(self):
+        decision = decide(self.kr, entry("kr", [("", "총재")], date(2026, 5, 4), delivered=False))
+        self.assertEqual(decision.outcome, "ambiguous")
+
+    def test_a_stated_delivery_day_decides_the_term(self):
+        decision = decide(self.kr, entry("kr", [("신현송", "총재")], date(2026, 5, 4)))
+        self.assertEqual((decision.outcome, decision.speaker), ("head", "Hyun Song Shin"))
+
+    def test_a_posting_date_more_than_30_days_into_a_term_credits_the_head(self):
+        decision = decide(self.kr, entry("kr", [("신현송", "총재")], date(2026, 5, 22), delivered=False))
+        self.assertEqual((decision.outcome, decision.speaker), ("head", "Hyun Song Shin"))
 
 
 class JointEvents(unittest.TestCase):
