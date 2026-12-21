@@ -5,8 +5,14 @@ on 21 December 2026: one gzip file per page, named by a hash of its address,
 and `manifest.json` recording each address, its status, the headers kept and
 when it was read. Tests and the replay read these instead of the network.
 
-One page was cut by hand to keep the fixtures small: Bank Indonesia's
-speeches page keeps only its speech list (marked with an HTML comment).
+The recorder keeps only what the tracker reads, so the fixtures stay small
+and do not republish the banks' pages: scripts, styles, comments, forms,
+navigation and footers are dropped; a page with a `<main>` element keeps its
+`<head>` and its main content only; and in each page only the first paragraph
+of running text (300 visible characters or more) is kept, later ones emptied
+with their markup left in place. Article headers stay, since they carry a
+talk's speaker and date.
+Feeds and data services are kept whole.
 
 Record again after changing an adapter, then update the expected values in
 `tests/test_sources.py` from the new pages.

@@ -1,7 +1,7 @@
 """robots.txt is obeyed as RFC 9309 reads it.
 
 Intent: the approved plan's polite fetching - robots.txt and site terms are
-respected, with no way around a refusal. The files are the banks' own, as
+respected, with no way around a refusal. The rules are the banks' own, as
 served when the sources were checked.
 """
 import unittest
@@ -17,7 +17,6 @@ Allow: /imer/
 Allow: /imerEng/
 Allow: /museum/
 Allow: /eng/
-#DaumWebMasterTool:f3340e0017c8c4f0bf41601c7d59dd6ce8044367689b7df55bdc74be8fc453d2:pQ9KBhWBmIn1w/pRgGGMLw==
 """
 
 SOUTH_AFRICAN_RESERVE_BANK = """# Group 1
