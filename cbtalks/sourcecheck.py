@@ -65,8 +65,8 @@ def check_sources(registry: Registry, get, clock, only: Optional[list[str]] = No
         precision: Counter = Counter()
         errors = []
         for route in routes:
-            result.routes.append(route.url)
             ctx = Context(office=office, route=route, now=clock.now(), mode="check", _get=get)
+            result.routes.extend(ctx.listing_urls())
             try:
                 items = ADAPTERS[route.adapter](ctx)
             except FetchError as err:
@@ -117,6 +117,7 @@ def render(results: list[OfficeCheck]) -> str:
     lines.append("")
     for r in results:
         lines.append(f"[{r.status}] {r.jurisdiction} - {r.bank}: {r.entries} entries {r.outcomes}")
+        lines.extend(f"    read: {url}" for url in r.routes)
         if r.detail:
             lines.append(f"    note: {r.detail}")
         if r.head_example:
