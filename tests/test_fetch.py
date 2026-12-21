@@ -82,6 +82,15 @@ class Fetching(unittest.TestCase):
         self.assertEqual(caught.exception.kind, "blocked")
         self.assertEqual(self.b.requested, [])
 
+    def test_robots_txt_leading_to_an_address_the_caller_does_not_allow_keeps_the_source_closed(self):
+        self.a.pages["/robots.txt"] = (301, {"Location": self.b.origin + "/robots.txt"}, b"")
+        self.b.pages["/robots.txt"] = (200, {}, b"User-agent: *\nAllow: /\n")
+        self.a.pages["/feed"] = (200, {"Content-Type": "text/html"}, b"<html>listing</html>")
+        with self.assertRaises(FetchError) as caught:
+            self.fetcher.get(self.a.origin + "/feed", allow=lambda url: url.startswith(self.a.origin))
+        self.assertEqual(caught.exception.kind, "blocked")
+        self.assertEqual((self.a.requested, self.b.requested), (["/robots.txt"], []))
+
     def test_an_adapter_reads_nothing_off_the_banks_sites(self):
         office = REGISTRY.office("uk")
         ctx = Context(office=office, route=office.routes[0], now=datetime.now(timezone.utc), mode="poll",

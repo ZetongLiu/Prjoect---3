@@ -160,8 +160,12 @@ class HttpFetcher:
                 body = b""
             return err.code, body, hdrs, url
 
-    def _robots_verdict(self, url: str) -> None:
-        """Raise unless robots.txt allows url; an unreachable robots.txt is a transient failure."""
+    def _robots_verdict(self, url: str, allow: Optional[Callable[[str], bool]] = None) -> None:
+        """Raise unless robots.txt allows url; an unreachable robots.txt is a transient failure.
+
+        robots.txt is read only at addresses allow() admits, redirects included;
+        one that leads elsewhere cannot be read, which keeps the source closed.
+        """
         parts = urlsplit(url)
         origin = f"{parts.scheme}://{parts.netloc}"
         now = time.time()
@@ -172,6 +176,8 @@ class HttpFetcher:
             try:
                 for _ in range(MAX_REDIRECTS + 1):  # RFC 9309 2.3.1.2: follow at least five
                     hop = target
+                    if allow is not None and not allow(hop):
+                        raise FetchError("blocked", f"robots.txt leads to an address this source may not read: {hop}")
                     status, body, hdrs, _ = self._paced(urlsplit(hop).netloc, lambda: self._raw(hop, {}))
                     if status not in (301, 302, 303, 307, 308) or not hdrs.get("location"):
                         break
@@ -189,7 +195,9 @@ class HttpFetcher:
                 # as an outage, not as a refusal.
                 after = _retry_after(hdrs.get("retry-after"))
                 keep = min(max(after, 60.0), ROBOTS_KEEP) if after is not None else ROBOTS_OUTAGE_KEEP
-                if error is not None:
+                if isinstance(error, FetchError):
+                    failure = error
+                elif error is not None:
                     failure = FetchError("network", f"robots.txt unreachable: {type(error).__name__}: {error}")
                 else:
                     failure = FetchError("http", f"robots.txt answered HTTP {status}", status=status,
@@ -217,7 +225,7 @@ class HttpFetcher:
             if allow is not None and not allow(url):
                 raise FetchError("blocked", f"not an address this source may read: {url}")
             if self.respect_robots:
-                self._robots_verdict(url)
+                self._robots_verdict(url, allow)
             try:
                 status, body, hdrs, _ = self._paced(urlsplit(url).netloc, lambda: self._raw(url, headers))
             except (urllib.error.URLError, TimeoutError, OSError) as err:

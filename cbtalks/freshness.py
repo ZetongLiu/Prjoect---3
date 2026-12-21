@@ -9,21 +9,25 @@ was read just before and just after the material appeared, reports that
 bracket separately. Dates are never turned into midnights.
 
 The lag runs from publication to the moment the reader could serve the talk;
-the moment the worker first saw it is reported beside it. A talk found by the
-daily catch-up was missed by the frequent check, so it counts as a failure
-even when its lag looks short. A talk found when a source came back after an
-outage counts by its real lag, which is usually long.
+the moment the worker first saw it is reported beside it. A talk the daily
+catch-up found after a frequent check had read the same listing since its
+publication was missed by the frequent check, so it counts as a failure even
+when its lag looks short; one the catch-up found before any frequent check
+could have seen it counts by its lag. A talk found when a source came back
+after an outage counts by its real lag, which is usually long.
 """
 from __future__ import annotations
 
 import math
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from .models import EXACT_PRECISIONS
 from .registry_types import Registry
 from .store import iso, parse_iso
+from .timeparse import zone
 from .verification import office_verdicts
 
 TARGET = timedelta(minutes=15)
@@ -49,6 +53,34 @@ def publication_clock(talk: sqlite3.Row) -> Optional[datetime]:
     if talk["published_at"] and talk["published_precision"] in EXACT_PRECISIONS:
         return parse_iso(talk["published_at"])
     return None
+
+
+def missed_by_frequent_check(conn: sqlite3.Connection, talk: sqlite3.Row, clock: Optional[datetime],
+                             zones: dict[str, ZoneInfo]) -> bool:
+    """Whether a talk the catch-up found shows that the frequent check missed it.
+
+    It does when a successful frequent check of the route that carries the
+    talk started after the talk was published - after its stated time, or
+    after the end of its stated date in the route's zone - and before the
+    catch-up found it. A talk with neither has no such evidence.
+    """
+    if talk["found_by"] != "reconcile":
+        return False
+    first = conn.execute("SELECT route_id FROM variants WHERE talk_id=? ORDER BY first_seen_at, id LIMIT 1",
+                         (talk["id"],)).fetchone()
+    if first is None:
+        return False
+    route_id = first[0]
+    if clock is not None:
+        published = clock
+    elif talk["published_local_date"]:
+        day = date.fromisoformat(talk["published_local_date"]) + timedelta(days=1)
+        published = datetime.combine(day, time(), zones.get(route_id, timezone.utc))
+    else:
+        return False
+    return conn.execute(
+        "SELECT 1 FROM checks WHERE route_id=? AND mode='poll' AND ok=1 AND started_at>=? AND started_at<? LIMIT 1",
+        (route_id, iso(published), talk["first_seen_at"])).fetchone() is not None
 
 
 def _bucket() -> dict:
@@ -102,6 +134,7 @@ def freshness_report(conn: sqlite3.Connection, registry: Registry, now: datetime
     ).fetchall()
     talks = [t for t in candidates if since <= (publication_clock(t) or parse_iso(t["first_seen_at"])) <= now]
     verdicts = office_verdicts(conn)
+    zones = {route.id: zone(route.tz) for _, route in registry.routes()}
     overall = _bucket()
     by_office: dict[str, dict] = {office.id: _bucket() for office in registry.offices}
     rows = []
@@ -110,10 +143,10 @@ def freshness_report(conn: sqlite3.Connection, registry: Registry, now: datetime
         bucket = by_office.setdefault(talk["office_id"], _bucket())
         available = parse_iso(talk["available_at"] or talk["first_seen_at"])
         first_seen = parse_iso(talk["first_seen_at"])
-        missed = talk["found_by"] == "reconcile"
         if verdicts.get(talk["office_id"]) != "verified":
             from_unverified += 1
         clock = publication_clock(talk)
+        missed = missed_by_frequent_check(conn, talk, clock, zones)
         row = {"talk_id": talk["id"], "office": talk["office_id"], "found_by": talk["found_by"],
                "published_at": iso(clock), "lag_seconds": None, "detection_seconds": None, "result": None}
         for b in (overall, bucket):

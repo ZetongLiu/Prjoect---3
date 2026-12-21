@@ -39,6 +39,9 @@ class Context:
     # pages said, so each is read again only when its answer may have changed.
     route_cache: dict = field(default_factory=dict)
     details_left: int = DETAILS_PER_READING
+    # A source check reads one listing at a time, so one listing's failure
+    # keeps what the others showed.
+    listing: Optional[str] = None
 
     def fill(self, url: str) -> str:
         """A route address with "{year}" and "{previous_year}" filled in."""
@@ -51,6 +54,8 @@ class Context:
     def listing_urls(self) -> list[str]:
         """What this reading reads: a poll the main listing, a catch-up only the
         deeper listings, a source check both."""
+        if self.listing:
+            return [self.listing]
         extra = [u for u in dict.fromkeys(self.fill(u) for u in self.route.reconcile_urls) if u != self.main_url]
         if self.mode == "poll":
             return [self.main_url]

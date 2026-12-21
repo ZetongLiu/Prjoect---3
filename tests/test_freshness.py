@@ -6,8 +6,9 @@ moment the reader can show the talk, only from exact upstream times, never
 turns a date into midnight, reports listing brackets separately, takes the
 rolling 30-day share of publications within 15 minutes against a 95% goal
 with nearest-rank p50/p95 overall and by bank, marks fewer than 20 measured
-talks as insufficient evidence, counts reconciliation misses as failures and
-reports talks from sources not yet live-verified. Publication times are the
+talks as insufficient evidence, counts a talk the catch-up found after a
+frequent check had read the listing since its publication as a missed
+failure, and reports talks from sources not yet live-verified. Publication times are the
 Bank of England's own for its 7 December 2026 speech.
 """
 import os
@@ -56,7 +57,18 @@ class Report(unittest.TestCase):
              f"https://www.bankofengland.co.uk/speech/{self.count}", exact_at, start.date().isoformat(),
              precision, iso(first_seen), iso(start + timedelta(minutes=readable)), iso(NOW) if withdrawn else None,
              historical, found_by, iso(bounds[0]) if bounds else None, iso(bounds[1]) if bounds else None))
+        self.conn.execute(
+            """INSERT INTO variants(talk_id, route_id, item_key, url, canonical_url, title, language, variant, kind,
+               formats, speaker, role, first_seen_at, last_seen_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (cur.lastrowid, "uk-boe-speeches", f"talk {self.count}", f"https://www.bankofengland.co.uk/speech/{self.count}",
+             f"https://www.bankofengland.co.uk/speech/{self.count}", f"talk {self.count}", "en", "original", "speech",
+             "text", "Andrew Bailey", "Governor", iso(first_seen), iso(first_seen)))
         return cur.lastrowid
+
+    def poll(self, started, ok=True):
+        """A frequent check of the Bank of England's speeches feed."""
+        self.conn.execute("INSERT INTO checks(route_id, mode, started_at, finished_at, ok) VALUES(?,?,?,?,?)",
+                          ("uk-boe-speeches", "poll", iso(started), iso(started + timedelta(seconds=2)), int(ok)))
 
     def report(self):
         return freshness_report(self.conn, self.registry, NOW)
@@ -81,10 +93,29 @@ class Report(unittest.TestCase):
         self.assertEqual((report["within_target"], report["late"]), (0, 1))
         self.assertEqual((report["p50_seconds"], report["detection_p50_seconds"]), (960, 840))
 
-    def test_reconciliation_find_counts_as_a_miss_even_when_quick(self):
+    def test_catch_up_find_after_a_frequent_check_read_the_listing_is_a_miss_even_when_quick(self):
+        self.poll(PUBLISHED + timedelta(minutes=2))
         self.add(5, found_by="reconcile")
         report = self.overall()
         self.assertEqual((report["within_target"], report["late"], report["missed_by_frequent_check"]), (0, 1, 1))
+
+    def test_catch_up_find_before_any_frequent_check_could_see_it_counts_by_its_lag(self):
+        # The last successful frequent check started before publication; the
+        # next one failed.
+        self.poll(PUBLISHED - timedelta(minutes=3))
+        self.poll(PUBLISHED + timedelta(minutes=2), ok=False)
+        self.add(5, found_by="reconcile")
+        report = self.overall()
+        self.assertEqual((report["within_target"], report["late"], report["missed_by_frequent_check"]), (1, 0, 0))
+
+    def test_date_only_catch_up_find_is_a_miss_once_a_frequent_check_ran_after_its_day(self):
+        # Dated 7 December and found by the catch-up on 8 December at 09:15;
+        # London's day ends at midnight UTC in December.
+        self.add(24 * 60, precision="date", found_by="reconcile")
+        self.poll(datetime(2026, 12, 7, 23, 58, tzinfo=timezone.utc))
+        self.assertEqual(self.overall()["missed_by_frequent_check"], 0)
+        self.poll(datetime(2026, 12, 8, 0, 3, tzinfo=timezone.utc))
+        self.assertEqual(self.overall()["missed_by_frequent_check"], 1)
 
     def test_small_clock_disagreement_reads_as_no_delay(self):
         self.add(-1)

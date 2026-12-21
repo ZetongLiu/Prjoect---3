@@ -166,8 +166,10 @@ with no talks yet:
 - only talks whose first material states an exact time with a known zone are
   measured; a later translation or recording never supplies the clock, and a
   date is never read as midnight;
-- a talk found by the daily catch-up, or found late after an outage, counts
-  as a failure;
+- a talk the daily catch-up found after a five-minute check had read the
+  same listing since its publication was missed, and counts as a failure;
+  one published after the last five-minute check counts by its delay, and a
+  talk found late after an outage by its real delay;
 - talks without an exact clock (counted by when the tracker first saw them),
   and talks whose stated time comes more than two minutes after the tracker
   first saw them, are counted separately;
@@ -210,7 +212,9 @@ end date of the previous one in `cbtalks/registry.py`.
   When robots.txt cannot be read for a while (a timeout, 429 or 5xx), nothing
   else is read from that site until it can, following `Retry-After`.
 - It follows a redirect only to the bank's own sites, one hop at a time, and
-  checks robots.txt and the pause between requests for every hop.
+  checks robots.txt and the pause between requests for every hop. robots.txt
+  itself is read only on the bank's own sites; one that redirects elsewhere
+  keeps the channel closed.
 - It waits at least 5 seconds between requests to the same site, sends
   conditional requests where the site supports them, follows `Retry-After`,
   and backs off after failures, up to one hour between attempts.
@@ -229,6 +233,9 @@ python -m cbtalks replay                   # replay a day of events on a control
 python -m cbtalks replay --serve --step-seconds 1   # watch the replay on http://127.0.0.1:8766/
 ```
 
+`check-sources` reads each main and deeper listing on its own and lists, per
+office, the listings it read, those that failed and any it never reached; an
+office's example entries come only from listings it read.
 `check-sources --record <folder>` keeps a copy of every page it reads; the
 tests use such a recording in `tests/fixtures/sources`.
 
