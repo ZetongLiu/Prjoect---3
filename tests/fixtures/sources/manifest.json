@@ -63,33 +63,6 @@
   },
   "status": 200
  },
- "https://www.bankofcanada.ca/multimedia/media-availability-greater-vancouver-board-trade-2026-12-15/": {
-  "fetched_at": "2026-12-21T17:52:50+00:00",
-  "file": "11e3bd754260126bd177.gz",
-  "final_url": "https://www.bankofcanada.ca/multimedia/media-availability-greater-vancouver-board-trade-2026-12-15/",
-  "headers": {
-   "content-type": "text/html; charset=UTF-8"
-  },
-  "status": 200
- },
- "https://www.bankofcanada.ca/multimedia/press-conference-policy-rate-announcement-december-2026/": {
-  "fetched_at": "2026-12-21T17:53:11+00:00",
-  "file": "dd97d14a8cb1bf21f966.gz",
-  "final_url": "https://www.bankofcanada.ca/multimedia/press-conference-policy-rate-announcement-december-2026/",
-  "headers": {
-   "content-type": "text/html; charset=UTF-8"
-  },
-  "status": 200
- },
- "https://www.bankofcanada.ca/multimedia/speech-greater-vancouver-board-of-trade-2026-12-15/": {
-  "fetched_at": "2026-12-21T17:52:55+00:00",
-  "file": "34c21e95d3cd8d205488.gz",
-  "final_url": "https://www.bankofcanada.ca/multimedia/speech-greater-vancouver-board-of-trade-2026-12-15/",
-  "headers": {
-   "content-type": "text/html; charset=UTF-8"
-  },
-  "status": 200
- },
  "https://www.bankofengland.co.uk/rss/speeches": {
   "fetched_at": "2026-12-21T17:52:34+00:00",
   "file": "97d4311f2145fb4382fe.gz",
@@ -217,33 +190,6 @@
   "headers": {
    "content-type": "application/rss+xml; charset=UTF-8",
    "last-modified": "Mon, 21 Dec 2026 14:39:35 GMT"
-  },
-  "status": 200
- },
- "https://www.banqueducanada.ca/multimedia/conference-presse-annonce-concernant-taux-directeur-decembre-2026/": {
-  "fetched_at": "2026-12-21T17:53:47+00:00",
-  "file": "02c7d961c659cb0e18cf.gz",
-  "final_url": "https://www.banqueducanada.ca/multimedia/conference-presse-annonce-concernant-taux-directeur-decembre-2026/",
-  "headers": {
-   "content-type": "text/html; charset=UTF-8"
-  },
-  "status": 200
- },
- "https://www.banqueducanada.ca/multimedia/discours-chambre-commerce-grand-vancouver-2026-12-15/": {
-  "fetched_at": "2026-12-21T17:53:31+00:00",
-  "file": "925a6f530c071b1e7520.gz",
-  "final_url": "https://www.banqueducanada.ca/multimedia/discours-chambre-commerce-grand-vancouver-2026-12-15/",
-  "headers": {
-   "content-type": "text/html; charset=UTF-8"
-  },
-  "status": 200
- },
- "https://www.banqueducanada.ca/multimedia/point-de-presse-chambre-de-commerce-grand-vancouver-2026-12-15/": {
-  "fetched_at": "2026-12-21T17:53:26+00:00",
-  "file": "40eaf3c83af69f340e14.gz",
-  "final_url": "https://www.banqueducanada.ca/multimedia/point-de-presse-chambre-de-commerce-grand-vancouver-2026-12-15/",
-  "headers": {
-   "content-type": "text/html; charset=UTF-8"
   },
   "status": 200
  },

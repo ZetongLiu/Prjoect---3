@@ -236,8 +236,12 @@ python -m cbtalks replay --serve --step-seconds 1   # watch the replay on http:/
 `check-sources` reads each main and deeper listing on its own and lists, per
 office, the listings it read, those that failed and any it never reached; an
 office's example entries come only from listings it read.
-`check-sources --record <folder>` keeps a copy of every page it reads; the
-tests use such a recording in `tests/fixtures/sources`.
+`check-sources --record <folder>` keeps a trimmed copy of every page it
+reads; the tests use such a recording in `tests/fixtures/sources`. A listing
+keeps the lines its entries are read from, and an entry's own page (a speech,
+an article, a news item) keeps only its first 300 characters of paragraph
+text, the lead that may name who spoke, so the recording does not republish
+the banks' texts.
 
 ## Not included
 

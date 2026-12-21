@@ -35,9 +35,9 @@ def cmd_check_sources(args) -> int:
     clock = SystemClock()
     get = HttpFetcher().get
     if args.record:
-        from .recording import Recorder
+        from .recording import Recorder, listing_addresses
 
-        get = Recorder(get, args.record, clock.now)
+        get = Recorder(get, args.record, clock.now, listing_addresses(REGISTRY, clock.now()))
     results = check_sources(REGISTRY, get, clock, only=args.office or None)
     print(to_json(results) if args.json else render(results))
     return 0
