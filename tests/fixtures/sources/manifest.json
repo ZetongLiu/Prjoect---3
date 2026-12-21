@@ -1,0 +1,240 @@
+{
+ "https://rbi.org.in/SCRIPTS/BS_ViewSpeeches.aspx": {
+  "fetched_at": "2026-12-21T15:12:59+00:00",
+  "file": "b8dbadd32bfeaeb69656.gz",
+  "final_url": "https://rbi.org.in/SCRIPTS/BS_ViewSpeeches.aspx",
+  "headers": {
+   "content-type": "text/html; charset=utf-8"
+  },
+  "status": 200
+ },
+ "https://www.bancaditalia.it/pubblicazioni/interventi-governatore/": {
+  "fetched_at": "2026-12-21T15:12:58+00:00",
+  "file": "51f16fc06bbadfbee6e8.gz",
+  "final_url": "https://www.bancaditalia.it/pubblicazioni/interventi-governatore/",
+  "headers": {
+   "content-type": "text/html;charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://www.bankofcanada.ca/content_type/speeches/feed/": {
+  "fetched_at": "2026-12-21T15:12:25+00:00",
+  "file": "982fa565a27edec65452.gz",
+  "final_url": "https://www.bankofcanada.ca/content_type/speeches/feed/",
+  "headers": {
+   "content-type": "application/rss+xml; charset=UTF-8",
+   "last-modified": "Mon, 21 Dec 2026 14:18:18 GMT"
+  },
+  "status": 200
+ },
+ "https://www.bankofengland.co.uk/rss/speeches": {
+  "fetched_at": "2026-12-21T15:12:25+00:00",
+  "file": "97d4311f2145fb4382fe.gz",
+  "final_url": "https://www.bankofengland.co.uk/rss/speeches",
+  "headers": {
+   "content-type": "text/xml; charset=utf-8"
+  },
+  "status": 200
+ },
+ "https://www.banque-france.fr/fr/interventions-gouverneur/confiance-et-resilience-le-role-strategique-des-assureurs-dans-un-monde-plus-incertain": {
+  "fetched_at": "2026-12-21T15:12:39+00:00",
+  "file": "dda7c84602a09ef63c7e.gz",
+  "final_url": "https://www.banque-france.fr/fr/interventions-gouverneur/confiance-et-resilience-le-role-strategique-des-assureurs-dans-un-monde-plus-incertain",
+  "headers": {
+   "content-type": "text/html; charset=utf-8",
+   "etag": "\"1797865959-gzip\"",
+   "last-modified": "Mon, 21 Dec 2026 15:12:39 GMT"
+  },
+  "status": 200
+ },
+ "https://www.banque-france.fr/fr/interventions-gouverneur/fd-la-credibilite-de-la-banque-centrale-est-essentielle": {
+  "fetched_at": "2026-12-21T15:12:50+00:00",
+  "file": "a0ecafca1dc315e99403.gz",
+  "final_url": "https://www.banque-france.fr/fr/interventions-gouverneur/fd-la-credibilite-de-la-banque-centrale-est-essentielle",
+  "headers": {
+   "content-type": "text/html; charset=utf-8",
+   "etag": "\"1797865970-gzip\"",
+   "last-modified": "Mon, 21 Dec 2026 15:12:50 GMT"
+  },
+  "status": 200
+ },
+ "https://www.banque-france.fr/fr/interventions-gouverneur/la-crainte-dune-fuite-des-depots-liee-leuro-numerique-est-infondee": {
+  "fetched_at": "2026-12-21T15:12:56+00:00",
+  "file": "354c5c320c56d994165e.gz",
+  "final_url": "https://www.banque-france.fr/fr/interventions-gouverneur/la-crainte-dune-fuite-des-depots-liee-leuro-numerique-est-infondee",
+  "headers": {
+   "content-type": "text/html; charset=utf-8",
+   "etag": "\"1797865976-gzip\"",
+   "last-modified": "Mon, 21 Dec 2026 15:12:56 GMT"
+  },
+  "status": 200
+ },
+ "https://www.banque-france.fr/fr/interventions-gouverneur/le-risque-de-tiers-lere-numerique-les-enseignements-de-dora-et-les-defis-venir": {
+  "fetched_at": "2026-12-21T15:12:45+00:00",
+  "file": "c13cae6ee8f7090ea686.gz",
+  "final_url": "https://www.banque-france.fr/fr/interventions-gouverneur/le-risque-de-tiers-lere-numerique-les-enseignements-de-dora-et-les-defis-venir",
+  "headers": {
+   "content-type": "text/html; charset=utf-8",
+   "etag": "\"1797864714-gzip\"",
+   "last-modified": "Mon, 21 Dec 2026 14:51:54 GMT"
+  },
+  "status": 200
+ },
+ "https://www.banque-france.fr/fr/interventions-gouverneur/leconomiste-au-service-de-la-politique-economique": {
+  "fetched_at": "2026-12-21T15:12:33+00:00",
+  "file": "5fb01dba9be8ac0255a6.gz",
+  "final_url": "https://www.banque-france.fr/fr/interventions-gouverneur/leconomiste-au-service-de-la-politique-economique",
+  "headers": {
+   "content-type": "text/html; charset=utf-8",
+   "etag": "\"1797865953-gzip\"",
+   "last-modified": "Mon, 21 Dec 2026 15:12:33 GMT"
+  },
+  "status": 200
+ },
+ "https://www.banque-france.fr/fr/recherche?f%5B0%5D=global_search_facet%3Agovernance_interventions": {
+  "fetched_at": "2026-12-21T15:12:28+00:00",
+  "file": "ad11b09ec7fc823afd6e.gz",
+  "final_url": "https://www.banque-france.fr/fr/recherche?f%5B0%5D=global_search_facet%3Agovernance_interventions",
+  "headers": {
+   "content-type": "text/html; charset=utf-8"
+  },
+  "status": 200
+ },
+ "https://www.banxico.org.mx/publicaciones-y-prensa/discursos/discursos-junta-gobierno-pala.html": {
+  "fetched_at": "2026-12-21T15:13:03+00:00",
+  "file": "dba80b4dae623d171d74.gz",
+  "final_url": "https://www.banxico.org.mx/publicaciones-y-prensa/discursos/discursos-junta-gobierno-pala.html",
+  "headers": {
+   "content-type": "text/html; charset=ISO-8859-1",
+   "etag": "\"cd377e2db683dd1:0\"",
+   "last-modified": "Fri, 04 Dec 2026 06:10:36 GMT"
+  },
+  "status": 200
+ },
+ "https://www.bcb.gov.br/api/servico/sitebcb/discursos?ano=2026": {
+  "fetched_at": "2026-12-21T15:13:13+00:00",
+  "file": "b11f02df2ff785d7e646.gz",
+  "final_url": "https://www.bcb.gov.br/api/servico/sitebcb/discursos?ano=2026",
+  "headers": {
+   "content-type": "application/json; charset=utf-8",
+   "etag": "\"31d3672e-614c-4a99-81db-5f735a3250f4\""
+  },
+  "status": 200
+ },
+ "https://www.bcra.gob.ar/noticias/": {
+  "fetched_at": "2026-12-21T15:13:05+00:00",
+  "file": "641f1abc563a20c17d57.gz",
+  "final_url": "https://www.bcra.gob.ar/noticias/",
+  "headers": {
+   "content-type": "text/html; charset=UTF-8",
+   "last-modified": "Mon, 21 Dec 2026 15:13:06 GMT"
+  },
+  "status": 200
+ },
+ "https://www.bcra.gob.ar/noticias/conferencia-prensa-ipom-tercer-trimestre-2026/": {
+  "fetched_at": "2026-12-21T15:13:10+00:00",
+  "file": "937cf4c5fd37098d16be.gz",
+  "final_url": "https://www.bcra.gob.ar/noticias/conferencia-prensa-ipom-tercer-trimestre-2026/",
+  "headers": {
+   "content-type": "text/html; charset=UTF-8",
+   "last-modified": "Mon, 21 Dec 2026 02:01:10 GMT"
+  },
+  "status": 200
+ },
+ "https://www.bi.go.id/id/publikasi/ruang-media/pidato-dewan-gubernur/default.aspx": {
+  "fetched_at": "2026-12-21T15:13:40+00:00",
+  "file": "12357b07b91ad4c478c5.gz",
+  "final_url": "https://www.bi.go.id/id/publikasi/ruang-media/pidato-dewan-gubernur/default.aspx",
+  "headers": {
+   "content-type": "text/html; charset=utf-8",
+   "last-modified": "Mon, 21 Dec 2026 15:13:38 GMT"
+  },
+  "status": 200
+ },
+ "https://www.boj.or.jp/about/press/index.htm": {
+  "fetched_at": "2026-12-21T15:13:00+00:00",
+  "file": "5f7280b8e1f6d31b199a.gz",
+  "final_url": "https://www.boj.or.jp/about/press/index.htm",
+  "headers": {
+   "content-type": "text/html;charset=UTF-8",
+   "etag": "\"249065\""
+  },
+  "status": 200
+ },
+ "https://www.bok.or.kr/portal/singl/newsData/listCont.do?pageIndex=1&targetDepth=2&menuNo=201155&syncMenuChekKey=1&searchCnd=1&searchKwd=&depth2=201155&sort=1&pageUnit=30": {
+  "fetched_at": "2026-12-21T15:13:17+00:00",
+  "file": "6e01bff00b336238169b.gz",
+  "final_url": "https://www.bok.or.kr/portal/singl/newsData/listCont.do?pageIndex=1&targetDepth=2&menuNo=201155&syncMenuChekKey=1&searchCnd=1&searchKwd=&depth2=201155&sort=1&pageUnit=30",
+  "headers": {
+   "content-type": "text/html;charset=utf-8"
+  },
+  "status": 200
+ },
+ "https://www.bundesbank.de/de/presse/reden": {
+  "fetched_at": "2026-12-21T15:12:26+00:00",
+  "file": "c5e55faf86b8e486de73.gz",
+  "final_url": "https://www.bundesbank.de/de/presse/reden",
+  "headers": {
+   "content-type": "text/html;charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://www.cbr.ru/rss/eventrss": {
+  "fetched_at": "2026-12-21T15:13:13+00:00",
+  "file": "c2428c6552ff453c9866.gz",
+  "final_url": "https://www.cbr.ru/rss/eventrss",
+  "headers": {
+   "content-type": "application/rss+xml"
+  },
+  "status": 200
+ },
+ "https://www.ecb.europa.eu/rss/press.html": {
+  "fetched_at": "2026-12-21T15:12:25+00:00",
+  "file": "991c113079223ac6b16e.gz",
+  "final_url": "https://www.ecb.europa.eu/rss/press.html",
+  "headers": {
+   "content-type": "application/rss+xml",
+   "etag": "\"myra-3d034f64\""
+  },
+  "status": 200
+ },
+ "https://www.federalreserve.gov/feeds/speeches_and_testimony.xml": {
+  "fetched_at": "2026-12-21T15:12:24+00:00",
+  "file": "ac74d95d1d79a8e8f4c1.gz",
+  "final_url": "https://www.federalreserve.gov/feeds/speeches_and_testimony.xml",
+  "headers": {
+   "content-type": "text/xml",
+   "etag": "W/\"a15224de88fdd1:0\"",
+   "last-modified": "Fri, 18 Dec 2026 16:00:14 GMT"
+  },
+  "status": 200
+ },
+ "https://www.rba.gov.au/speeches/": {
+  "fetched_at": "2026-12-21T15:13:12+00:00",
+  "file": "5fb97497dd639f0b9c3d.gz",
+  "final_url": "https://www.rba.gov.au/speeches/",
+  "headers": {
+   "content-type": "text/html; charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://www.resbank.co.za/bin/sarb/solr/searchForPublication?operator=none&tagsListAuthored=SARB%3APublications%2Fspeeches&childTagSelected=&parentTag=&rows=25&start=0&year=&sort=publishDate_desc": {
+  "fetched_at": "2026-12-21T15:13:15+00:00",
+  "file": "7b10caba5df43c06c227.gz",
+  "final_url": "https://www.resbank.co.za/bin/sarb/solr/searchForPublication?operator=none&tagsListAuthored=SARB%3APublications%2Fspeeches&childTagSelected=&parentTag=&rows=25&start=0&year=&sort=publishDate_desc",
+  "headers": {
+   "content-type": "application/json;charset=utf-8"
+  },
+  "status": 200
+ },
+ "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Bottom+Menu/Diger/RSS/Baskanin+Konusmalari": {
+  "fetched_at": "2026-12-21T15:13:36+00:00",
+  "file": "17fa5f5359a35b3a4e6f.gz",
+  "final_url": "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Bottom+Menu/Diger/RSS/Baskanin+Konusmalari",
+  "headers": {
+   "content-type": "text/html; charset=UTF-8",
+   "etag": "573899527"
+  },
+  "status": 200
+ }
+}
