@@ -7,11 +7,13 @@ when it was read. Tests and the replay read these instead of the network.
 
 The recorder keeps only what the tracker reads, so the fixtures stay small
 and do not republish the banks' pages: scripts, styles, comments, forms,
-navigation and footers are dropped; a page with a `<main>` element keeps its
-`<head>` and its main content only; and in each page only the first paragraph
-of running text (300 visible characters or more) is kept, later ones emptied
-with their markup left in place. Article headers stay, since they carry a
-talk's speaker and date.
+navigation and footers are dropped; and a page with a `<main>` element keeps
+its `<head>` and its main content only. A listing keeps the lines its entries
+are read from, and only the first paragraph of running text (300 visible
+characters or more). An entry's own page (a speech, an article, a news item)
+keeps only its first 300 characters of paragraph and list-item text, the lead
+that may name who spoke. Emptied paragraphs and list items keep their markup.
+Article headers stay, since they carry a talk's speaker and date.
 Feeds and data services are kept whole.
 
 Record again after changing an adapter, then update the expected values in

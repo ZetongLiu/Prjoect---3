@@ -48,8 +48,9 @@ class Item:
     # first) | translation | transcript | summary (the bank's own, of a talk
     # whose text it also publishes) | recording | slides
     variant: str = "original"
-    # Set when the source itself links this entry to another one of the same
-    # talk, such as a webcast page naming the speech it carries.
+    # Set when the source gives an identifier this entry shares with the same
+    # talk's other entries, such as the document id in every language's ECB
+    # link or the Turkish central bank's document code.
     talk_ref: Optional[str] = None
     # Addresses of the same talk's other versions that the source names, such
     # as a page's link to its version in the other official language.

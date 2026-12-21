@@ -150,14 +150,18 @@ CREATE TABLE IF NOT EXISTS heartbeat(
 );
 """
 
-# Outcomes that can change while the listing stays the same: time passes, a
-# detail page is read or changes, or the registry learns a name.
-OPEN_OUTCOMES = frozenset({"pending", "upcoming", "ambiguous"})
+# Outcomes that can change while the listing stays the same: a detail page is
+# read or changes, or the registry learns a name. An entry waiting for its
+# material holds the listing open only when its adapter reads a page again for
+# it (extra "recheck"); a scheduled stream nothing can confirm, or an entry
+# listed with no material, changes only with the listing.
+OPEN_OUTCOMES = frozenset({"pending", "ambiguous"})
 # Outcomes that only wait for more material and say nothing against a talk
 # already shown, so they never withdraw it.
 WAITING_OUTCOMES = frozenset({"pending", "upcoming"})
 # The outcome of an entry whose material did not exist yet when it was seen.
 NO_MATERIAL = "upcoming"
+_NOTICE_ONLY = Published(provenance="listed before its material appeared; the listing's date is the notice's")
 
 
 def iso(dt: Optional[datetime]) -> Optional[str]:
@@ -410,7 +414,7 @@ class Store:
             pub_since = monitor_since or since
             for item in items:
                 decision = decide(office, item)
-                if decision.outcome in OPEN_OUTCOMES:
+                if decision.outcome in OPEN_OUTCOMES or (decision.outcome == NO_MATERIAL and item.extra.get("recheck")):
                     open_items += 1
                 if decision.accepted and head_example is None:
                     head_example = f"{item.title} ({item.url})"
@@ -462,16 +466,17 @@ class Store:
                 touched.difference_update(merged)
                 created = [t for t in created if t not in merged]
                 if talk_id is None:
-                    historical = (
-                        baseline
-                        or self._is_historical(pub_since, item, tz_date)
+                    # Listed before its material appeared (a notice, a stream
+                    # not known to have played, a page without remarks yet):
+                    # the date the listing gives is the notice's, so the entry
+                    # is judged by when its material came - now - and has no
+                    # publication clock of its own.
+                    waited = prior is not None and prior["outcome"] == NO_MATERIAL
+                    historical = baseline or (not waited and (
+                        self._is_historical(pub_since, item, tz_date)
                         # Listed by the baseline with its material already
-                        # there, only not yet decided. An entry whose material
-                        # had not appeared yet (a notice, a stream not known to
-                        # have played) is new when its material comes.
-                        or (prior is not None and prior["outcome"] != NO_MATERIAL
-                            and parse_iso(prior["first_seen_at"]) <= since)
-                    )
+                        # there, only not yet decided.
+                        or (prior is not None and parse_iso(prior["first_seen_at"]) <= since)))
                     # The material was missing from the previous complete reading
                     # of the main listing and is there now: that brackets when
                     # it first became available. A catch-up reads other pages.
@@ -484,7 +489,7 @@ class Store:
                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (office.id, shown["speaker"], shown["role"], shown["co_speakers"],
                          item.title, item.language, item.kind, item.url, shown["event_date"],
-                         *_pub_cols(item.published), seen, 1 if historical else 0,
+                         *_pub_cols(_NOTICE_ONLY if waited else item.published), seen, 1 if historical else 0,
                          "baseline" if baseline else mode,
                          iso(previous) if bounded else None, seen if bounded else None),
                     )

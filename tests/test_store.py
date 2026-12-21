@@ -5,13 +5,17 @@ record without resetting first detection, treats translations and other
 versions as variants of one talk whose publication clock stays with the first
 material, prefers the bank's original, excludes initial backfill from every
 listing, keeps the daily catch-up apart from the frequent check, and reports
-when a catch-up could not cover a gap. Entries are modelled on the ECB's
-press feed (Christine Lagarde, President; Luis de Guindos, Vice-President)
-and the Federal Reserve Board's feeds (Kevin M. Warsh, Chair); one reading
-uses Banca d'Italia's recorded main and yearly listings.
+when a catch-up could not cover a gap. Under the first-material decision an
+entry listed before its material is new when the material comes, and only
+entries a later reading can decide keep a listing from being read as
+unchanged. Entries are modelled on the ECB's press feed (Christine Lagarde,
+President; Luis de Guindos, Vice-President) and the Federal Reserve Board's
+feeds (Kevin M. Warsh, Chair); other readings use the recorded listings and
+pages of Banca d'Italia, the Bank of Canada and the BCRA.
 """
 import dataclasses
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -223,6 +227,46 @@ class RecordedVersions(Readings):
         self.assertEqual([r[0] for r in refs], [talk["id"]])
 
 
+class WaitingForMaterial(Readings):
+    """Entries seen before their material, read from recorded listings and pages."""
+
+    IPOM = "https://www.bcra.gob.ar/noticias/conferencia-prensa-ipom-tercer-trimestre-2026/"
+
+    def items(self, office, route, edit=None):
+        def get(url, **kwargs):
+            doc = REC.get(url, **kwargs)
+            if edit is None or url != self.IPOM:
+                return doc
+            return dataclasses.replace(doc, body=edit(doc.body.decode("utf-8")).encode("utf-8"))
+
+        return ADAPTERS[route.adapter](Context(office=office, route=route, now=NOW, mode="poll", _get=get))
+
+    def test_canadian_webcasts_do_not_hold_the_listing_open(self):
+        # The recorded English feed lists five webcasts, three speeches whose
+        # pages were recorded and two whose pages were not, which stay open.
+        office = REGISTRY.office("ca")
+        route = office.routes[0]
+        self.store.ensure_route(office, route, NOW)
+        self.read(office, route, self.items(office, route), NOW)
+        self.assertEqual(self.store.route_state(route.id)["open_items"], 2)
+
+    def test_bcra_talk_listed_before_its_material_is_new_when_the_material_comes(self):
+        # The IPOM press conference page as it would read before its player and
+        # the President's opening remarks were added, then as recorded. The
+        # listing dates it 29 October, before monitoring began.
+        office = REGISTRY.office("ar")
+        route = office.routes[0]
+        self.store.ensure_route(office, route, NOW)
+        bare = self.items(office, route, lambda page: re.sub(
+            r"<iframe\b.*?</iframe>|<h2>Palabras iniciales del presidente</h2>", "", page, flags=re.S))
+        self.read(office, route, bare, NOW)
+        self.assertEqual(self.store.route_state(route.id)["open_items"], 1)
+        self.read(office, route, self.items(office, route), NOW + timedelta(minutes=5))
+        (talk,) = self.store.conn.execute("SELECT * FROM talks WHERE url=?", (self.IPOM,)).fetchall()
+        self.assertEqual((talk["historical"], talk["first_seen_at"]), (0, iso(NOW + timedelta(minutes=5))))
+        self.assertEqual((talk["published_at"], talk["published_local_date"]), (None, None))
+
+
 class CatchUp(Readings):
     def fed(self, items, minutes, mode="poll"):
         return self.read(FED, FED_FEED, items, START + timedelta(minutes=minutes), mode=mode)
@@ -280,8 +324,10 @@ class CatchUp(Readings):
         state = self.store.route_state(ECB_FEED.id)
         self.assertEqual((state["gap_kind"], state["gap_closed_at"]), ("first page only", None))
 
-    def test_open_entries_are_counted_for_the_next_reading(self):
-        self.ecb([ecb_entry("a", formats=()), ecb_entry("b")], 0)
+    def test_only_entries_a_later_reading_can_decide_are_counted_open(self):
+        # "a" names no speaker; "b" is listed with nothing linked, which only a
+        # changed listing can change.
+        self.ecb([ecb_entry("a", speaker=""), ecb_entry("b", formats=()), ecb_entry("c")], 0)
         self.assertEqual(self.store.route_state(ECB_FEED.id)["open_items"], 1)
 
     def test_entry_a_catch_up_listing_repeats_is_not_a_correction(self):

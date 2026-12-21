@@ -164,8 +164,9 @@ with no talks yet:
   beside it;
 - **insufficient evidence** while fewer than 20 talks are measured;
 - only talks whose first material states an exact time with a known zone are
-  measured; a later translation or recording never supplies the clock, and a
-  date is never read as midnight;
+  measured; a later translation or recording never supplies the clock, a
+  date is never read as midnight, and an entry listed before its material
+  appeared has no clock, since the date its listing gives is the notice's;
 - a talk the daily catch-up found after a five-minute check had read the
   same listing since its publication was missed, and counts as a failure;
   one published after the last five-minute check counts by its delay, and a
@@ -185,7 +186,10 @@ documented acting heads (`cbtalks/registry.py`). An entry counts only when
 its credit names a head who served on the talk's date, or gives the head's
 title alone on a day exactly one head served. Deputies, other officials,
 notices, scheduled events without material and former heads outside their
-term are excluded. A joint event is credited to the head and keeps the other
+term are excluded. An entry listed before its material appeared, even before
+monitoring began, becomes a new talk when the material appears. An entry
+whose deciding page could not be read waits, and a talk already shown stays
+shown. A joint event is credited to the head and keeps the other
 speakers. When a name the registry does not know appears with the head's
 title, or a page names no speaker, the entry is withheld rather than
 guessed. Translations, transcripts, summaries, slides and recordings join

@@ -266,11 +266,11 @@ def banque_de_france(ctx: Context) -> list[Item]:
             kind = _FR_KINDS.get(category, "other")
             summary = body.split("Lire la suite", 1)[-1].split("Catégorie", 1)[0].strip()
             speakers = _fr_speakers(summary)
-            undecided = ""
+            undecided = pending = ""
             if not speakers and kind not in ("publication", "other"):
                 found = detail(ctx, link, _fr_page_speakers)
                 if found is None:
-                    undecided = "speaker not on the card and its page is not read yet"
+                    pending = "speaker not on the card and its page is not read yet"
                 elif not found:
                     undecided = "no speaker named on the card or on its page"
                 speakers = list(found or [])
@@ -280,7 +280,7 @@ def banque_de_france(ctx: Context) -> list[Item]:
                 language="fr", kind=kind, credit=credit,
                 published=timeparse.from_date(day, "card date"),
                 formats=("video",) if category == "vidéo" else ("text",),
-                extra={"speakers": speakers or [("", "")], "undecided": undecided},
+                extra={"speakers": speakers or [("", "")], "undecided": undecided, "pending": pending},
             ))
     return out
 
@@ -452,8 +452,9 @@ def _ar_page(page: str) -> dict:
 
 def bcra(ctx: Context) -> list[Item]:
     """BCRA news. Entries filed under Presidencia are read for a credit and for
-    material - the head's remarks or a recording; everything else, and a
-    Presidencia page carrying neither, is news."""
+    material - the head's remarks or a recording. A Presidencia page carrying
+    neither waits for its material when its title names a talk, and is news
+    otherwise; everything else is news."""
     out = []
     for url in ctx.listing_urls():
         page = ctx.get(url).text()
@@ -472,23 +473,25 @@ def bcra(ctx: Context) -> list[Item]:
             kind = "news"
             speakers = [("", "")]
             formats: tuple[str, ...] = ("text",)
-            undecided = ""
+            pending = ""
+            recheck = False
             if presidency:
                 found = detail(ctx, link, _ar_page,
                                settled=lambda v: bool(v["speaker"] and (v["remarks"] or v["recording"])))
                 if found is None:
-                    if _AR_TALK.search(title):
-                        kind = "press-conference" if "conferencia" in title.lower() else "speech"
-                        undecided = "speaker and material not in the listing and the news page is not read yet"
-                elif found["remarks"] or found["recording"]:
+                    pending = "the news page, which shows its credit and any remarks or recording, is not read yet"
+                elif found["remarks"] or found["recording"] or _AR_TALK.search(title):
                     kind = "press-conference" if "conferencia" in title.lower() else "speech"
                     if found["speaker"]:
                         speakers = [(found["speaker"], "presidente")]
                     formats = (("text",) if found["remarks"] else ()) + (("video",) if found["recording"] else ())
+                    # A talk whose page shows no remarks or recording yet: the
+                    # page is read again for them while the listing is unchanged.
+                    recheck = not formats
             out.append(Item(
                 route_id=ctx.route.id, key=canonical_url(link), url=link, title=title, language="es",
                 kind=kind, credit=", ".join(n for n, _ in speakers if n),
                 published=timeparse.from_date(day, "listing date"), formats=formats,
-                extra={"speakers": speakers, "presidency": presidency, "undecided": undecided},
+                extra={"speakers": speakers, "presidency": presidency, "pending": pending, "recheck": recheck},
             ))
     return out

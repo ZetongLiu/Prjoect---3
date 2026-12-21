@@ -14,6 +14,7 @@ from functools import lru_cache
 
 from cbtalks.adapters import ADAPTERS, Context
 from cbtalks.attribution import decide
+from cbtalks.fetch import FetchError
 from cbtalks.registry import REGISTRY
 
 from support import recorded, recorded_at
@@ -129,6 +130,25 @@ class Channels(unittest.TestCase):
         # Neither the card nor the page names a speaker: withheld, not guessed.
         self.excluded("fr", "la-crainte-dune-fuite-des-depots-liee-leuro-numerique-est-infondee", "ambiguous")
 
+    def test_entry_whose_deciding_page_is_not_read_stays_pending(self):
+        # A French entry naming no speaker on its card, and BCRA Presidencia
+        # entries with and without a talk word in their titles, whose news
+        # pages cannot be read this time.
+        for office_id, url_part in (("fr", "la-crainte-dune-fuite-des-depots"), ("ar", "conferencia-prensa-ipom"),
+                                    ("ar", "jornadas-monetarias-bancarias-2026")):
+            office = REGISTRY.office(office_id)
+            route = office.routes[0]
+
+            def get(url, **kwargs):
+                if url_part in url:
+                    raise FetchError("network", "timed out")
+                return REC.get(url, **kwargs)
+
+            ctx = Context(office=office, route=route, now=NOW, mode="check", _get=get)
+            item = next(i for i in ADAPTERS[route.adapter](ctx) if url_part in i.url)
+            with self.subTest(entry=url_part):
+                self.assertEqual(decide(office, item).outcome, "pending")
+
     def test_banca_d_italia(self):
         item, _ = self.head("it", "20261123-panetta", "Fabio Panetta")
         self.assertEqual(item.event_date, date(2026, 11, 23))
@@ -183,10 +203,11 @@ class Channels(unittest.TestCase):
             return decide(office, next(i for i in ADAPTERS[route.adapter](ctx) if i.url == page_url))
 
         # Without its player and the President's opening remarks the page keeps
-        # "Conferencia" in its title and its credit to Santiago Bausili.
+        # "Conferencia" in its title and its credit to Santiago Bausili: a talk
+        # whose material has not appeared.
         bare = decision(lambda page: re.sub(
             r"<iframe\b.*?</iframe>|<h2>Palabras iniciales del presidente</h2>", "", page, flags=re.S))
-        self.assertEqual((bare.outcome, bare.accepted), ("not-talk", False))
+        self.assertEqual((bare.outcome, bare.accepted), ("upcoming", False))
         # The remarks under their heading, with the President named only as absent.
         uncredited = decision(lambda page: page.replace(credit, (
             "En ausencia del presidente del BCRA, Santiago Bausili, la conferencia estuvo a cargo "
