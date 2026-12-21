@@ -72,8 +72,25 @@ class Channels(unittest.TestCase):
         self.excluded("ea", "ecb.pr261221_1~3342f1c4a1.en.html", "not-talk")
 
     def test_bank_of_canada(self):
-        item, _ = self.head("ca", "/2026/12/ai-brings-new-risks-to-financial-stability/", "Tiff Macklem")
-        self.assertEqual((item.published.at, item.published.precision), (utc(2026, 12, 15, 19, 20, 46), "second"))
+        text, _ = self.head("ca", "/2026/12/financial-stability-in-the-age-of-ai/", "Tiff Macklem")
+        self.assertEqual((text.published.at, text.published.precision), (utc(2026, 12, 15, 19, 20, 3), "second"))
+        # The page names its French version, which joins the two as one talk.
+        self.assertEqual(text.refs, ("https://www.banqueducanada.ca/2026/12/la-stabilite-financiere-a-lere-de-lia",))
+        self.assertEqual(text.talk_ref, "boc:financial stability in the age of ai|2026-12-15")
+        # The webcast carries that speech; its feed time is when the stream was
+        # announced to start, not when anything was published.
+        webcast, _ = self.head("ca", "speech-greater-vancouver-board-of-trade-2026-12-15", "Tiff Macklem")
+        self.assertEqual(webcast.talk_ref, "boc:financial stability in the age of ai|2026-12-15")
+        self.assertEqual((webcast.formats, webcast.published.at, webcast.published.precision),
+                         (("video",), None, "date"))
+        # The questions from reporters afterwards are an event of their own.
+        availability, _ = self.head("ca", "media-availability-greater-vancouver-board-trade-2026-12-15", "Tiff Macklem")
+        self.assertIsNone(availability.talk_ref)
+        # A text's title names the talk only together with its day.
+        opening, _ = self.head("ca", "opening-statement-2026-12-09", "Tiff Macklem")
+        self.assertEqual(opening.talk_ref, "boc:monetary policy decision press conference opening statement|2026-12-09")
+        # A webcast is not shown before its page has been read for a player.
+        self.excluded("ca", "speech-economic-club-of-canada-2026-11-24", "pending")
 
     def test_bundesbank(self):
         item, _ = self.head("de", "aktuelle-wirtschafts-und-finanzthemen-1017890", "Joachim Nagel")
@@ -92,12 +109,20 @@ class Channels(unittest.TestCase):
         self.assertEqual(item.event_date, date(2026, 11, 23))
 
     def test_reserve_bank_of_india(self):
-        self.head("in", "BS_SpeechesView.aspx?Id=1593", "Sanjay Malhotra")
+        item, _ = self.head("in", "BS_SpeechesView.aspx?Id=1593", "Sanjay Malhotra")
+        self.assertEqual((item.event_date, item.published.local_date), (date(2026, 11, 27), date(2026, 11, 27)))
+        # Posted on 7 December; the title says it was given on 20 November.
+        deputy, _ = self.entry("in", "BS_SpeechesView.aspx?Id=1595")
+        self.assertEqual((deputy.event_date, deputy.published.local_date), (date(2026, 11, 20), date(2026, 12, 7)))
         self.excluded("in", "BS_SpeechesView.aspx?Id=1595", "non-head")
 
     def test_bank_of_japan(self):
         item, _ = self.head("jp", "ko261130a", "Kazuo Ueda")
         self.assertEqual(item.event_date, date(2026, 11, 30))
+        # Posted on 21 December, the transcript of the press conference held on 18 December.
+        transcript, _ = self.head("jp", "kk261221a", "Kazuo Ueda")
+        self.assertEqual((transcript.event_date, transcript.published.local_date, transcript.variant),
+                         (date(2026, 12, 18), date(2026, 12, 21), "transcript"))
         self.excluded("jp", "ko261127a", "non-head")
         self.excluded("jp", "日本経済団体連合会審議員会における講演", "upcoming")
 
@@ -107,12 +132,21 @@ class Channels(unittest.TestCase):
 
     def test_banco_central_de_la_republica_argentina(self):
         item, _ = self.head("ar", "conferencia-prensa-ipom-tercer-trimestre-2026", "Santiago Bausili")
-        self.assertEqual(item.kind, "press-conference")
+        self.assertEqual((item.kind, item.formats), ("press-conference", ("text", "video")))
         self.excluded("ar", "swap-con-el-banco-popular-de-china", "not-talk")
+        self.excluded("ar", "anuncio-jornadas-monetarias-y-bancarias-del-bcra-2026", "not-talk")
+        # The page credits the President of the Republic as "presidente": withheld, not guessed.
+        self.excluded("ar", "jornadas-monetarias-bancarias-2026-crecimiento", "ambiguous")
 
     def test_reserve_bank_of_australia(self):
         item, _ = self.head("au", "mc-gov-2026-12-08", "Michele Bullock")
-        self.assertEqual((item.kind, item.published.at), ("press-conference", utc(2026, 12, 8, 4, 30)))
+        # The list gives the time the press conference began, which is not a publication time.
+        self.assertEqual((item.kind, item.event_date, item.published.at, item.published.precision),
+                         ("press-conference", date(2026, 12, 8), None, None))
+        self.assertEqual(item.formats, ("text", "audio"))
+        # A panel listed with only its video.
+        video, _ = self.head("au", "From Cash to Stablecoins", "Michele Bullock")
+        self.assertEqual((video.url, video.formats), ("https://youtu.be/8dTt5cLfToU", ("video",)))
         self.excluded("au", "sp-ag-2026-12-15", "non-head")
 
     def test_banco_central_do_brasil(self):
@@ -139,9 +173,10 @@ class Channels(unittest.TestCase):
         self.excluded("kr", "nttId=10091465", "non-head")
 
     def test_central_bank_of_turkiye(self):
-        speech, _ = self.head("tr", "konusmab12_11_2026", "Fatih Karahan")
-        slides, _ = self.head("tr", "SunumB12_11_2026.pdf", "Fatih Karahan")
-        self.assertEqual(speech.talk_ref, slides.talk_ref)
+        # The speech and its slides are two pieces of one talk.
+        for part in ("konusmab12_11_2026", "SunumB12_11_2026.pdf"):
+            item, _ = self.head("tr", part, "Fatih Karahan")
+            self.assertEqual(item.talk_ref, "tcmb:b12_11_2026")
 
     def test_bank_indonesia(self):
         self.head("id", "Sambutan-GBI-PTBI-2026.aspx", "Destry Damayanti")

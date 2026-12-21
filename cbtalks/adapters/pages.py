@@ -11,30 +11,15 @@ from datetime import date, datetime
 from .. import timeparse
 from ..models import Item, Published
 from ..textutil import absolute, canonical_url, clean, fold
-from .base import Context, blocks, need
-
-_DETAILS_PER_CHECK = 6
+from .base import Context, blocks, detail, need
 
 
-def _detail_text(ctx: Context, url: str, cache: dict, budget: list[int]) -> str | None:
-    """Visible text of a detail page's main content, read at most once per process.
-
-    Returns None once this reading's budget of detail pages is spent; the
-    entry is then decided on the listing alone and its detail is read on a
-    later reading.
-    """
-    if url in cache:
-        return cache[url]
-    if budget[0] <= 0:
-        return None
-    budget[0] -= 1
-    page = ctx.get(url).text()
+def _main_text(page: str) -> str:
+    """Visible text of a detail page's main content."""
     start = page.find("<main")
     page = page[start:] if start >= 0 else page
     page = re.sub(r"<(script|style|svg)\b.*?</\1>", " ", page, flags=re.S | re.I)
-    text = clean(page)
-    cache[url] = text
-    return text
+    return clean(page)
 
 
 # ---------------------------------------------------------------- Deutsche Bundesbank
@@ -83,22 +68,29 @@ def _it_date(text: str) -> date:
     return date(int(y), _IT_MONTHS[month.lower()], int(d))
 
 
+# The yearly listings put a hidden label before each date.
+_IT_LABEL = r'(?:<div class="sr-only">[^<]*</div>\s*)?'
+
+
 def bancaditalia(ctx: Context) -> list[Item]:
     """The Governor's own remarks index; each entry credits "di Name, Role"."""
     out = []
     for url in ctx.listing_urls():
         page = ctx.get(url).text()
         found = blocks(
-            r"<(?:p|div|span)[^>]*>\s*(\d{1,2} (?:gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|"
-            r"settembre|ottobre|novembre|dicembre) \d{4})\s*</(?:p|div|span)>\s*(?:<[^a][^>]*>\s*)*"
-            r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>(.*?)(?=<(?:p|div|span)[^>]*>\s*\d{1,2} [a-z]+ \d{4}\s*<|</ul>|</section>|$)',
+            r"<(?:p|div|span)[^>]*>\s*" + _IT_LABEL + r"(\d{1,2} (?:gennaio|febbraio|marzo|aprile|maggio|giugno|"
+            r"luglio|agosto|settembre|ottobre|novembre|dicembre) \d{4})\s*</(?:p|div|span)>\s*(?:<[^a][^>]*>\s*)*"
+            r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>(.*?)(?=<(?:p|div|span)[^>]*>\s*' + _IT_LABEL
+            + r'\d{1,2} [a-z]+ \d{4}\s*<|</ul>|</ol>|</section>|$)',
             page,
         )
         need(bool(found), f"{url}: no dated entries")
         for m in found:
             link = absolute(url, m.group(2))
             title = clean(m.group(3))
-            byline = clean(m.group(4))
+            # The yearly listings put the credit and the place in separate blocks.
+            author = re.search(r'class="bdi-author"[^>]*>(.*?)</div>', m.group(4), re.S)
+            byline = clean(author.group(1) if author else m.group(4))
             credit_m = re.search(r"di ([^,]+),\s*([^-–]+?)(?:\s+-\s+|$)", byline)
             speakers = [(credit_m.group(1).strip(), credit_m.group(2).strip())] if credit_m else [("", "")]
             out.append(Item(
@@ -117,14 +109,39 @@ _RBI_CREDIT = re.compile(
     r"(Deputy Governor|Governor|Executive Director|Chief General Manager)\b",
     re.I,
 )
-_RBI_HINDI_ROLE = re.compile(r"(उप\s*गवर्नर|गवर्नर|कार्यपालक निदेशक)")
+# A Hindi title that opens with the office, as in "गवर्नर का स्वागत संबोधन"
+# (the Governor's welcome address). Anywhere else in a title the office may
+# name a subject or another person's role, so it credits no one.
+_RBI_HINDI_LEAD = re.compile(r"^(उप\s*गवर्नर|गवर्नर|कार्यपालक निदेशक)\s+(?:का|की|के)\s")
+_MONTHS = {m: i for i, m in enumerate(
+    ("january", "february", "march", "april", "may", "june", "july", "august",
+     "september", "october", "november", "december"), 1)}
+_RBI_DELIVERED = re.compile(
+    r"\bon\s+(?:([A-Z][a-z]+)\s+(\d{1,2}),?\s+(\d{4})|(\d{1,2})(?:st|nd|rd|th)?\s+([A-Z][a-z]+),?\s+(\d{4}))"
+)
+
+
+def _rbi_delivered(title: str, posted: date) -> date | None:
+    """The delivery day a title states ("... on December 1, 2026"), if it is plausible."""
+    for m in reversed(list(_RBI_DELIVERED.finditer(title))):
+        month, day, year = (m.group(1), m.group(2), m.group(3)) if m.group(1) else (m.group(5), m.group(4), m.group(6))
+        if month.lower() not in _MONTHS:
+            continue
+        try:
+            given = date(int(year), _MONTHS[month.lower()], int(day))
+        except ValueError:
+            continue
+        if given <= posted:
+            return given
+    return None
 
 
 def rbi(ctx: Context) -> list[Item]:
     """RBI speeches: dated groups of entries whose titles carry the credit.
 
     The group date is the day the RBI posted the speech, which can be weeks
-    after delivery; the title states the delivery.
+    after delivery; many titles state the delivery day, which then decides the
+    speaker's term.
     """
     out = []
     for url in ctx.listing_urls():
@@ -147,13 +164,14 @@ def rbi(ctx: Context) -> list[Item]:
             if credit:
                 speakers = [(credit.group(1).strip(), credit.group(2))]
             else:
-                hindi = _RBI_HINDI_ROLE.search(text)
+                hindi = _RBI_HINDI_LEAD.search(text)
                 speakers = [("", hindi.group(1))] if hindi else [("", "")]
             hindi_text = bool(re.search(r"[\u0900-\u097F]", text))
             out.append(Item(
                 route_id=ctx.route.id, key=canonical_url(link), url=link, title=text,
                 language="hi" if hindi_text else "en", kind="speech", credit=text,
                 published=timeparse.from_date(current, "listing date the RBI posted the speech"),
+                event_date=_rbi_delivered(text, current),
                 formats=("text", "pdf") if pdf else ("text",),
                 extra={"speakers": speakers},
             ))
@@ -218,14 +236,18 @@ def _fr_speakers(text: str) -> list[tuple[str, str]]:
     return list(found.items())
 
 
+def _fr_page_speakers(page: str) -> tuple[tuple[str, str], ...]:
+    """Speakers the detail page names in its "Intervenant" field."""
+    field_m = re.search(r"Intervenants? (.{3,300}?) Mise en ligne le", _main_text(page))
+    return tuple(_fr_speakers(field_m.group(1))) if field_m else ()
+
+
 def banque_de_france(ctx: Context) -> list[Item]:
     """Governors' interventions (Governor and deputy governors together).
 
     Cards show a cut summary; when it does not credit a speaker, the detail
-    page's opening lines are read once.
+    page's "Intervenant" field is read.
     """
-    cache = ctx.route_cache.setdefault("details", {})
-    budget = [_DETAILS_PER_CHECK]
     out = []
     for url in ctx.listing_urls():
         page = ctx.get(url).text()
@@ -246,16 +268,12 @@ def banque_de_france(ctx: Context) -> list[Item]:
             speakers = _fr_speakers(summary)
             undecided = ""
             if not speakers and kind not in ("publication", "other"):
-                # The page itself names the speaker in its "Intervenant" field.
-                detail = _detail_text(ctx, link, cache, budget)
-                if detail is None:
+                found = detail(ctx, link, _fr_page_speakers)
+                if found is None:
                     undecided = "speaker not on the card and its page is not read yet"
-                else:
-                    field_m = re.search(r"Intervenants? (.{3,300}?) Mise en ligne le", detail)
-                    if field_m:
-                        speakers = _fr_speakers(field_m.group(1))
-                    if not speakers:
-                        undecided = "no speaker named on the card or on its page"
+                elif not found:
+                    undecided = "no speaker named on the card or on its page"
+                speakers = list(found or [])
             credit = ", ".join(f"{n}, {r}" for n, r in speakers) if speakers else summary[:200]
             out.append(Item(
                 route_id=ctx.route.id, key=canonical_url(link), url=link, title=clean(m.group(2)),
@@ -283,6 +301,22 @@ def _jp_date(text: str) -> date:
     m = re.search(r"(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日", text.replace("\u00a0", " "))
     need(bool(m), f"unreadable date {text!r}")
     return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def _jp_held(title: str, posted: date) -> date | None:
+    """The day in "（12月18日）": the year is the posting year, or the one before across New Year."""
+    m = re.search(r"（(\d{1,2})月(\d{1,2})日）", title)
+    if not m:
+        return None
+    month, day = int(m.group(1)), int(m.group(2))
+    for year in (posted.year, posted.year - 1):
+        try:
+            held = date(year, month, day)
+        except ValueError:
+            return None
+        if held <= posted:
+            return held
+    return None
 
 
 def boj(ctx: Context) -> list[Item]:
@@ -337,10 +371,12 @@ def boj(ctx: Context) -> list[Item]:
                     title = clean(cells[1])
                     credit = title.split("記者会見")[0].replace("定例", "")
                     name, role = _jp_split(credit)
+                    posted = _jp_date(clean(cells[0]))
                     out.append(Item(
                         route_id=ctx.route.id, key=canonical_url(link), url=link, title=title, language="ja",
                         kind="press-conference", credit=credit,
-                        published=timeparse.from_date(_jp_date(clean(cells[0])), "掲載日 (date posted)"),
+                        published=timeparse.from_date(posted, "掲載日 (date posted)"),
+                        event_date=_jp_held(title, posted),
                         formats=("pdf",) if link.lower().endswith(".pdf") else ("text",),
                         variant="transcript", extra={"speakers": [(name, role)]},
                     ))
@@ -391,15 +427,23 @@ _CN_LEAD_NAME = re.compile(r"^([\u4e00-\u9fff]{2,3}?)(?=在|出席|接受|：|:|
 # ---------------------------------------------------------------- Banco Central de la República Argentina
 _AR_MONTHS = {m: i for i, m in enumerate(
     "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split(), 1)}
-_AR_TALK = re.compile(r"(conferencia de prensa|discurso|palabras|exposici[oó]n|entrevista|presentaci[oó]n|"
-                      r"disertaci[oó]n|mensaje)", re.I)
+# Words for remarks or a recording of them. Other Presidencia news ("mensaje",
+# a report's release) is a talk only when its page carries a recording.
+_AR_TALK = re.compile(r"(conferencia|discurso|palabras|exposici[oó]n|entrevista|presentaci[oó]n)", re.I)
+_AR_RECORDING = re.compile(r"youtube\.com/(?:embed|watch)|youtu\.be/|<video|\.mp4")
+_AR_WHO = re.compile(r"(?:presidente|gobernador)(?: del (?:BCRA|Banco Central[^,]*))?,?\s+"
+                     r"([A-ZÁÉÍÓÚ][a-záéíóú]+ [A-ZÁÉÍÓÚ][a-záéíóú]+)")
+
+
+def _ar_page(page: str) -> dict:
+    """The president a news page credits, and whether it carries a recording."""
+    who = _AR_WHO.search(clean(page))
+    return {"speaker": who.group(1) if who else "", "recording": bool(_AR_RECORDING.search(page))}
 
 
 def bcra(ctx: Context) -> list[Item]:
-    """BCRA news. Talk-like entries filed under Presidencia are read once to
-    find the credit and material; everything else is news."""
-    cache = ctx.route_cache.setdefault("details", {})
-    budget = [_DETAILS_PER_CHECK]
+    """BCRA news. Entries filed under Presidencia are read to find the credit
+    and any recording; everything else is news."""
     out = []
     for url in ctx.listing_urls():
         page = ctx.get(url).text()
@@ -419,25 +463,17 @@ def bcra(ctx: Context) -> list[Item]:
             speakers = [("", "")]
             formats: tuple[str, ...] = ("text",)
             undecided = ""
-            if presidency and _AR_TALK.search(title):
-                kind = "press-conference" if "conferencia" in title.lower() else "speech"
-                detail_html = None
-                if link in cache:
-                    detail_html = cache[link]
-                elif budget[0] > 0:
-                    budget[0] -= 1
-                    detail_html = ctx.get(link).text()
-                    cache[link] = detail_html
-                if detail_html is None:
-                    undecided = "speaker not in the listing and the news page is not read yet"
-                else:
-                    text = clean(detail_html)
-                    video = re.search(r"youtube\.com/(?:embed|watch)|youtu\.be/|<video|\.mp4", detail_html)
-                    who = re.search(r"(?:presidente|gobernador)(?: del (?:BCRA|Banco Central[^,]*))?,?\s+"
-                                    r"([A-ZÁÉÍÓÚ][a-záéíóú]+ [A-ZÁÉÍÓÚ][a-záéíóú]+)", text)
-                    if who:
-                        speakers = [(who.group(1), "presidente")]
-                    formats = ("text", "video") if video else ("text",)
+            if presidency:
+                found = detail(ctx, link, _ar_page, settled=lambda v: bool(v["speaker"]))
+                talk = bool(_AR_TALK.search(title)) or bool(found and found["recording"])
+                if talk:
+                    kind = "press-conference" if "conferencia" in title.lower() else "speech"
+                    if found is None:
+                        undecided = "speaker not in the listing and the news page is not read yet"
+                    else:
+                        if found["speaker"]:
+                            speakers = [(found["speaker"], "presidente")]
+                        formats = ("text", "video") if found["recording"] else ("text",)
             out.append(Item(
                 route_id=ctx.route.id, key=canonical_url(link), url=link, title=title, language="es",
                 kind=kind, credit=", ".join(n for n, _ in speakers if n),

@@ -9,7 +9,7 @@ from datetime import date, datetime
 from urllib.parse import quote, urlsplit, parse_qs
 
 from .. import timeparse
-from ..models import Item
+from ..models import Item, Published
 from ..textutil import absolute, canonical_url, clean
 from .base import Context, ShapeError, blocks, need, xml_root
 
@@ -60,12 +60,13 @@ def bcb(ctx: Context) -> list[Item]:
     at a time. Each entry names its speakers before a line break, followed by
     the place; the title names each speaker's office.
     """
-    years = [ctx.now.year]
-    if ctx.mode == "reconcile" or ctx.now.month == 1:
-        years.append(ctx.now.year - 1)
+    urls = ctx.listing_urls()
+    if ctx.mode == "poll" and ctx.now.month == 1:
+        # Early in January the new year's list can be short, so the poll also
+        # reads last year's until the new one holds a few entries.
+        urls += [ctx.fill(u) for u in ctx.route.reconcile_urls]
     out = []
-    for year in years:
-        url = ctx.main_url if year == ctx.now.year else ctx.route.url.replace("{year}", str(year))
+    for url in urls:
         data = _json(ctx, url)
         entries = data.get("conteudo") if isinstance(data, dict) else None
         need(isinstance(entries, list), f"{url}: no 'conteudo' list")
@@ -85,7 +86,7 @@ def bcb(ctx: Context) -> list[Item]:
                 formats=("pdf",) if path.lower().endswith(".pdf") else ("text",),
                 extra={"speakers": [(n, _br_role(title, n)) for n in names] or [("", "")]},
             ))
-        if len(entries) >= 5:
+        if ctx.mode == "poll" and url == ctx.main_url and len(entries) >= 5:
             break
     return out
 
@@ -157,9 +158,8 @@ def bok(ctx: Context) -> list[Item]:
     out = []
     for url in ctx.listing_urls():
         page = ctx.get(url).text()
-        need("@@@" in page, f"{url}: not the speech list fragment")
         rows = blocks(r'<li class="bbsRowCls">(.*?)</li>', page)
-        need(bool(rows), f"{url}: no entries")
+        need(bool(rows), f"{url}: not the speech list fragment, or no entries")
         for row in rows:
             body = row.group(1)
             date_m = re.search(r"등록일</span>\s*([\d.]+)", body)
@@ -248,6 +248,13 @@ def tcmb(ctx: Context) -> list[Item]:
 
 
 # ---------------------------------------------------------------- South African Reserve Bank
+_SA_PERSON = r"([A-Z][\w'-]+(?:\s+[A-Z][\w'-]+){1,3})"
+_SA_NAMED = re.compile(
+    rf"\bby\s+(?:Dr\.?\s+|Mr\.?\s+|Ms\.?\s+)?{_SA_PERSON},?\s+((?:Deputy )?Governor)\b"
+    rf"|\b((?:Deputy )?Governor)\s+{_SA_PERSON}"
+)
+
+
 def sarb(ctx: Context) -> list[Item]:
     """South African Reserve Bank speeches, from the search service its
     publication pages use. Titles read "Name | Title"; the description, or
@@ -276,6 +283,12 @@ def sarb(ctx: Context) -> list[Item]:
                 description)
             if near:
                 role = near.group(1) or near.group(2)
+            elif not name.strip():
+                # No name in the title: only a name the description gives can
+                # be credited, since a category tag alone would credit whoever
+                # holds the office.
+                named = _SA_NAMED.search(description)
+                name, role = (named.group(1) or named.group(4), named.group(2) or named.group(3)) if named else ("", "")
             else:
                 role = ("Deputy Governor" if "Speeches by Deputy Governors" in categories
                         else "Governor" if "Speeches by Governors" in categories else "")
@@ -340,7 +353,14 @@ _AU_KINDS = {"speech": "speech", "media conference": "press-conference", "testim
 
 def rba(ctx: Context) -> list[Item]:
     """Reserve Bank of Australia speeches page: every talk by its officers,
-    each with its type, speakers and positions, and a time with its zone."""
+    each with its type, speakers and positions, and the time it began.
+
+    That time is when the talk was given, not when the bank posted it, so it
+    is the event date and the publication time stays unknown. The material is
+    whatever the entry links: its own page (text), an audio file, a video, or
+    a transcript elsewhere such as Parliament's; an entry linking nothing has
+    no material yet.
+    """
     out = []
     for url in ctx.listing_urls():
         page = ctx.get(url).text()
@@ -351,26 +371,28 @@ def rba(ctx: Context) -> list[Item]:
             title_m = re.search(r'<span itemprop="headline">(.*?)</span>', body, re.S)
             when_m = re.search(r'<time[^>]*datetime="([^"]+)"', body)
             need(bool(title_m and when_m), "RBA entry without headline or time")
-            # Most entries link their own page; a few (some testimony) only
-            # link material elsewhere, or nothing.
             own = re.search(r'<a href="([^"]+)"[^>]*itemprop="url">', body)
             other = re.search(r'<ul class="links">.*?<a href="([^"]+)"', body, re.S)
-            href = own.group(1) if own else other.group(1) if other else f"#{article_id}"
+            href = own.group(1) if own else other.group(1) if other else ""
+            formats = tuple(f for f, present in (
+                ("text", bool(own) or bool(other and not re.search(r'class="anchor-(?:audio|video)', body))),
+                ("audio", "anchor-audio" in body),
+                ("video", "anchor-video" in body),
+            ) if present)
             type_m = re.search(r'class="event-type">(.*?)<', body)
             event_type = clean(type_m.group(1)).lower() if type_m else ""
             pairs = re.findall(
                 r'author-name[^>]*>(.*?)</strong>\s*,?\s*(?:<span class="author-position[^>]*>(.*?)</span>)?',
                 body, re.S)
             speakers = [(clean(re.sub(r"<abbr.*?</abbr>", "", n, flags=re.S)), clean(r)) for n, r in pairs]
-            link = absolute(url, href)
-            published = timeparse.iso(when_m.group(1), ctx.route.tz,
-                                      "datePublished in the list (the time the talk began)")
+            began = timeparse.iso(when_m.group(1), ctx.route.tz, "time the talk began")
             out.append(Item(
-                route_id=ctx.route.id, key=f"rba:{article_id}", url=link, title=clean(title_m.group(1)),
+                route_id=ctx.route.id, key=f"rba:{article_id}", url=absolute(url, href) if href else "",
+                title=clean(title_m.group(1)),
                 language="en", kind=_AU_KINDS.get(event_type, "remarks"),
-                credit=", ".join(n for n, _ in speakers), published=published,
-                event_date=published.local_date,
-                formats=("text", "audio") if "anchor-audio" in body else ("text",),
+                credit=", ".join(n for n, _ in speakers),
+                published=Published(provenance="the list gives only the time the talk began, not when it was posted"),
+                event_date=began.local_date, formats=formats,
                 extra={"speakers": speakers or [("", "")]},
             ))
     return out
