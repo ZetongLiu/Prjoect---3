@@ -1,9 +1,11 @@
 """The controlled-clock replay through worker, store and reader.
 
 Intent: the approved plan's controlled-clock replay - polling, store and
-reader together, with an outage, a restart, a translation and a talk only
-the daily reconciliation finds. The replay states and checks each
-expectation itself (see cbtalks/replay.py); this test runs it.
+reader together, with an outage, a restart, a corrected title, a webcast
+that waits for its player, English and French versions of one talk beside a
+separate talk the same day, and a talk only the daily catch-up finds. The
+replay states and checks each expectation itself (see cbtalks/replay.py);
+this test runs it.
 """
 import shutil
 import tempfile
