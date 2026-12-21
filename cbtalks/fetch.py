@@ -6,7 +6,6 @@ around a refusal: a refused source is reported, not worked around.
 """
 from __future__ import annotations
 
-import gzip
 import os
 import threading
 import time
@@ -15,13 +14,21 @@ import urllib.request
 import zlib
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
-from typing import Optional
-from urllib.parse import urlsplit
+from typing import Callable, Optional
+from urllib.parse import urljoin, urlsplit
 
 from .robots import RobotsTxt
 
 PRODUCT = "cbtalks"
 DEFAULT_AGENT = "cbtalks/0.1 (central bank talks tracker; reads official listings every few minutes)"
+
+# Listings are far smaller than these; an answer past them is not a listing.
+MAX_WIRE_BYTES = 8 * 1024 * 1024
+MAX_DECODED_BYTES = 16 * 1024 * 1024
+MAX_REDIRECTS = 5
+# robots.txt answers kept: a real answer for a day, an outage only briefly.
+ROBOTS_KEEP = 24 * 3600
+ROBOTS_OUTAGE_KEEP = 3600
 
 
 def user_agent() -> str:
@@ -77,13 +84,34 @@ def _retry_after(value: Optional[str]) -> Optional[float]:
         return None
 
 
+def _read_capped(resp) -> bytes:
+    body = resp.read(MAX_WIRE_BYTES + 1)
+    if len(body) > MAX_WIRE_BYTES:
+        raise FetchError("shape", f"answer larger than {MAX_WIRE_BYTES} bytes")
+    return body
+
+
 def _decode(body: bytes, encoding: str) -> bytes:
     encoding = (encoding or "").lower()
-    if encoding == "gzip":
-        return gzip.decompress(body)
-    if encoding == "deflate":
-        return zlib.decompress(body)
-    return body
+    if encoding not in ("gzip", "deflate"):
+        return body
+    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS if encoding == "gzip" else zlib.MAX_WBITS)
+    try:
+        out = inflater.decompress(body, MAX_DECODED_BYTES + 1)
+    except zlib.error as err:
+        raise FetchError("shape", f"undecodable {encoding} body: {err}") from err
+    if len(out) > MAX_DECODED_BYTES or inflater.unconsumed_tail:
+        raise FetchError("shape", f"answer expands past {MAX_DECODED_BYTES} bytes")
+    return out
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # Each hop is read by get() itself, so robots.txt and pacing apply to it.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 class HttpFetcher:
@@ -93,14 +121,27 @@ class HttpFetcher:
         self.respect_robots = respect_robots
         self._locks: dict[str, threading.Lock] = {}
         self._last: dict[str, float] = {}
-        self._robots: dict[str, tuple[float, Optional[RobotsTxt], bool]] = {}
+        # origin -> (expires, parser, verdict, error); verdict is rules, allow or outage
+        self._robots: dict[str, tuple] = {}
         self._guard = threading.Lock()
 
     def _host_lock(self, host: str) -> threading.Lock:
         with self._guard:
             return self._locks.setdefault(host, threading.Lock())
 
+    def _paced(self, host: str, read):
+        """Run one request to host no sooner than host_spacing after the last one."""
+        with self._host_lock(host):
+            wait = self._last.get(host, 0) + self.host_spacing - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                return read()
+            finally:
+                self._last[host] = time.monotonic()
+
     def _raw(self, url: str, headers: dict) -> tuple[int, bytes, dict, str]:
+        """One request, redirects not followed, body size capped."""
         request = urllib.request.Request(url, headers={
             "User-Agent": user_agent(),
             "Accept-Encoding": "gzip, deflate",
@@ -108,64 +149,86 @@ class HttpFetcher:
             **headers,
         })
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as resp:
+            with _OPENER.open(request, timeout=self.timeout) as resp:
                 hdrs = {k.lower(): v for k, v in resp.headers.items()}
-                body = _decode(resp.read(), hdrs.get("content-encoding", ""))
-                return resp.status, body, hdrs, resp.geturl()
+                return resp.status, _decode(_read_capped(resp), hdrs.get("content-encoding", "")), hdrs, url
         except urllib.error.HTTPError as err:
             hdrs = {k.lower(): v for k, v in (err.headers or {}).items()}
             try:
-                body = _decode(err.read(), hdrs.get("content-encoding", ""))
+                body = _decode(_read_capped(err), hdrs.get("content-encoding", ""))
             except Exception:
                 body = b""
             return err.code, body, hdrs, url
 
-    def _robots_allows(self, url: str) -> bool:
+    def _robots_verdict(self, url: str) -> None:
+        """Raise unless robots.txt allows url; an unreachable robots.txt is a transient failure."""
         parts = urlsplit(url)
         origin = f"{parts.scheme}://{parts.netloc}"
         now = time.time()
         cached = self._robots.get(origin)
-        if not cached or now - cached[0] > 86400:
+        if not cached or now >= cached[0]:
+            status, body, hdrs, error = 0, b"", {}, None
+            target = origin + "/robots.txt"
             try:
-                status, body, _, _ = self._raw(origin + "/robots.txt", {})
-            except Exception:
-                status, body = 0, b""
-            parser: Optional[RobotsTxt] = None
-            allow_all = False
+                for _ in range(MAX_REDIRECTS + 1):  # RFC 9309 2.3.1.2: follow at least five
+                    hop = target
+                    status, body, hdrs, _ = self._paced(urlsplit(hop).netloc, lambda: self._raw(hop, {}))
+                    if status not in (301, 302, 303, 307, 308) or not hdrs.get("location"):
+                        break
+                    target = urljoin(hop, hdrs["location"])
+            except (urllib.error.URLError, TimeoutError, OSError, FetchError) as err:
+                status, body, hdrs, error = 0, b"", {}, err
             if 200 <= status < 300:
-                parser = RobotsTxt(body.decode("utf-8", errors="replace"), PRODUCT)
+                cached = (now + ROBOTS_KEEP, RobotsTxt(body.decode("utf-8", errors="replace"), PRODUCT), "rules", None)
             elif 400 <= status < 500 and status != 429:
-                allow_all = True  # RFC 9309 2.3.1.3: unavailable robots.txt allows crawling
-            # Unreachable or 5xx robots.txt: RFC 9309 2.3.1.4 says assume full disallow.
-            cached = (now, parser, allow_all)
+                # RFC 9309 2.3.1.3: an unavailable robots.txt allows crawling.
+                cached = (now + ROBOTS_KEEP, None, "allow", None)
+            else:
+                # RFC 9309 2.3.1.4: unreachable means assume full disallow, but
+                # only until it answers again, so it is kept briefly and reported
+                # as an outage, not as a refusal.
+                after = _retry_after(hdrs.get("retry-after"))
+                keep = min(max(after, 60.0), ROBOTS_KEEP) if after is not None else ROBOTS_OUTAGE_KEEP
+                if error is not None:
+                    failure = FetchError("network", f"robots.txt unreachable: {type(error).__name__}: {error}")
+                else:
+                    failure = FetchError("http", f"robots.txt answered HTTP {status}", status=status,
+                                         retry_after=after)
+                cached = (now + keep, None, "outage", failure)
             self._robots[origin] = cached
-        _, parser, allow_all = cached
-        if allow_all:
-            return True
-        if parser is None:
-            return False
-        return parser.allows(url)
+        _, parser, verdict, failure = cached
+        if verdict == "outage":
+            raise FetchError(failure.kind, str(failure), status=failure.status, retry_after=failure.retry_after)
+        if verdict == "rules" and not parser.allows(url):
+            raise FetchError("blocked", f"robots.txt does not allow {url}")
 
-    def get(self, url: str, etag: Optional[str] = None, last_modified: Optional[str] = None) -> Document:
-        host = urlsplit(url).netloc
-        with self._host_lock(host):
-            wait = self._last.get(host, 0) + self.host_spacing - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
+    def get(self, url: str, etag: Optional[str] = None, last_modified: Optional[str] = None,
+            allow: Optional[Callable[[str], bool]] = None) -> Document:
+        """Read url, following redirects one hop at a time; allow(address) says
+        which addresses the caller may read, and is asked before every hop."""
+        headers = {}
+        if etag:
+            headers["If-None-Match"] = etag
+        if last_modified:
+            headers["If-Modified-Since"] = last_modified
+        for _ in range(MAX_REDIRECTS + 1):
+            if urlsplit(url).scheme not in ("http", "https"):
+                raise FetchError("shape", f"not a web address: {url}")
+            if allow is not None and not allow(url):
+                raise FetchError("blocked", f"not an address this source may read: {url}")
+            if self.respect_robots:
+                self._robots_verdict(url)
             try:
-                if self.respect_robots and not self._robots_allows(url):
-                    raise FetchError("blocked", f"robots.txt does not allow {url}")
+                status, body, hdrs, _ = self._paced(urlsplit(url).netloc, lambda: self._raw(url, headers))
+            except (urllib.error.URLError, TimeoutError, OSError) as err:
+                raise FetchError("network", f"{type(err).__name__}: {err}") from err
+            if status in (301, 302, 303, 307, 308) and hdrs.get("location"):
+                url = urljoin(url, hdrs["location"])
                 headers = {}
-                if etag:
-                    headers["If-None-Match"] = etag
-                if last_modified:
-                    headers["If-Modified-Since"] = last_modified
-                try:
-                    status, body, hdrs, final = self._raw(url, headers)
-                except (urllib.error.URLError, TimeoutError, OSError) as err:
-                    raise FetchError("network", f"{type(err).__name__}: {err}") from err
-            finally:
-                self._last[host] = time.monotonic()
+                continue
+            break
+        else:
+            raise FetchError("http", f"more than {MAX_REDIRECTS} redirects", status=status)
         if status == 304:
             raise FetchError("not-modified", "not modified", status=304)
         if status in (401, 403, 451):
@@ -174,4 +237,4 @@ class HttpFetcher:
             raise FetchError("http", f"HTTP {status}", status=status, retry_after=_retry_after(hdrs.get("retry-after")))
         if not 200 <= status < 300:
             raise FetchError("http", f"HTTP {status}", status=status)
-        return Document(url=final, status=status, body=body, headers=hdrs)
+        return Document(url=url, status=status, body=body, headers=hdrs)
