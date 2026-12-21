@@ -10,7 +10,10 @@ stated publication times, are set by the script:
   +30 min  Bank of England stops answering for 20 minutes        -> its office turns stale, others stay healthy
   +35 min  Bank of England: a second speech, during the outage   -> found after recovery, counted late
   +40 min  Bundesbank: a President's speech, listed by date only -> no exact clock; listing bracket only
+  +45 min  Bank of Canada: a webcast of a Governor's speech is announced for +60 -> not shown yet
   +50 min  ECB: the German version of the same press conference  -> a second version, not a new talk
+  +60 min  Bank of Canada: the webcast starts                    -> shown as the talk, recording only
+  +75 min  Bank of Canada: the speech text is published          -> joins the talk; first detection unchanged
   +90 min  the worker restarts on the same database              -> no duplicate talks
   +100 min Federal Reserve: a Chair's speech on the longer list only -> found by the daily reconciliation, a miss
 
@@ -31,6 +34,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from typing import Callable, Optional
+from zoneinfo import ZoneInfo
 
 from .clock import FakeClock
 from .fetch import Document, FetchError
@@ -50,12 +54,15 @@ FED_TESTIMONY = "https://www.federalreserve.gov/feeds/testimony.xml"
 BOE = "https://www.bankofengland.co.uk/rss/speeches"
 ECB = "https://www.ecb.europa.eu/rss/press.html"
 BUBA = "https://www.bundesbank.de/de/presse/reden"
+BOC = "https://www.bankofcanada.ca/content_type/speeches/feed/"
 
 BOE_FIRST = "andrew-bailey-speech-at-joint-fca-and-boe-event-at-bloomberg"
 BOE_SECOND = "andrew-bailey-speech-at-the-annual-institute-of-economic-development-conference-london"
 ECB_TALK = "ecb.is261217~6ec8abb070"
 FED_TALK = "warsh20261116a"
 BUBA_TALK = "aktuelle-wirtschafts-und-finanzthemen-1017890"
+BOC_WEBCAST = "speech-greater-vancouver-board-of-trade-2026-12-15"
+BOC_TEXT = "/2026/12/financial-stability-in-the-age-of-ai/"
 
 
 # ------------------------------------------------------------------ listing edits
@@ -80,7 +87,21 @@ def _rss_dated(block: str, when: datetime) -> str:
     return re.sub(r"<pubDate>.*?</pubDate>", f"<pubDate>{format_datetime(when)}</pubDate>", block, flags=re.S)
 
 
+def _boc_dated(block: str, when: datetime) -> str:
+    """Move a Bank of Canada entry to `when`, as that feed writes it.
+
+    The feed stamps dc:date with Eastern wall time behind a +00:00 label and
+    repeats the time in words in the description; both move together.
+    """
+    wall = when.astimezone(ZoneInfo("America/Toronto"))
+    block = re.sub(r"<dc:date>.*?</dc:date>", f"<dc:date>{wall:%Y-%m-%dT%H:%M:%S}+00:00</dc:date>", block)
+    block = re.sub(r"\(\d{1,2}:\d{2} \(ET\)", f"({wall.hour}:{wall.minute:02d} (ET)", block)
+    return re.sub(r"<cb:occurrenceDate>.*?</cb:occurrenceDate>",
+                  f"<cb:occurrenceDate>{wall:%Y-%m-%d}</cb:occurrenceDate>", block)
+
+
 RSS_ITEM = r"<item>.*?</item>\s*"
+BOC_ITEM = r'<item rdf:about=".*?</item>\s*'
 BUBA_ITEM = r'<li class="resultlist__item[^"]*">.*?</li>\s*'
 
 
@@ -90,7 +111,7 @@ class Scenario:
     def __init__(self, recorded: Recorded, clock: FakeClock):
         self.clock = clock
         text = lambda url: recorded.body(url).decode("utf-8")  # noqa: E731
-        self.headers = {url: recorded.manifest[url]["headers"] for url in (FED, BOE, ECB, BUBA)}
+        self.headers = {url: recorded.manifest[url]["headers"] for url in (FED, BOE, ECB, BUBA, BOC)}
 
         fed_base, fed_talk = _cut(text(FED), RSS_ITEM, FED_TALK)
         self.fed_base = fed_base
@@ -116,6 +137,15 @@ class Scenario:
         at = buba.index('<li class="resultlist__item')
         self.buba_new = buba[:at] + speech + buba[at:]
 
+        boc, webcast = _cut(text(BOC), BOC_ITEM, BOC_WEBCAST)
+        boc, speech_text = _cut(boc, BOC_ITEM, BOC_TEXT)
+        at = boc.index("<item rdf:about=")
+        webcast = _boc_dated(webcast, T0 + timedelta(minutes=60))
+        speech_text = _boc_dated(speech_text, T0 + timedelta(minutes=75))
+        self.boc_base = boc
+        self.boc_webcast = boc[:at] + webcast + boc[at:]
+        self.boc_both = boc[:at] + speech_text + webcast + boc[at:]
+
     def body(self, url: str) -> str:
         minutes = (self.clock.now() - T0).total_seconds() / 60
         if url == FED:
@@ -131,6 +161,8 @@ class Scenario:
             return self.ecb_both if minutes >= 50 else self.ecb_talk if minutes >= 25 else self.ecb_base
         if url == BUBA:
             return self.buba_new if minutes >= 40 else self.buba_base
+        if url == BOC:
+            return self.boc_both if minutes >= 75 else self.boc_webcast if minutes >= 45 else self.boc_base
         raise FetchError("network", f"not part of the replay: {url}")
 
     def get(self, url: str, etag: Optional[str] = None, last_modified: Optional[str] = None) -> Document:
@@ -140,7 +172,7 @@ class Scenario:
 
 
 def replay_registry() -> Registry:
-    return Registry([REGISTRY.office(o) for o in ("us", "uk", "ea", "de")])
+    return Registry([REGISTRY.office(o) for o in ("us", "uk", "ea", "de", "ca")])
 
 
 # ------------------------------------------------------------------ run
@@ -234,7 +266,19 @@ class Replay:
         self.expect(status.get("uk") == "stale" and others_read,
                     f"during the Bank of England outage it alone turns stale: {status}")
 
+        self.expect(self.talk(BOC_WEBCAST) is None, "announced webcast not shown before its stream starts")
+
+        self.advance_to(70)
+        webcast = self.talk(BOC_WEBCAST)
+        self.expect(webcast is not None and webcast["formats"] == ["video"] and webcast["revision"] == 1,
+                    "webcast shown once its stream started, as a recording-only talk")
+        webcast_seen = webcast["first_seen_at"] if webcast else None
+
         self.advance_to(80)
+        webcast = self.talk(BOC_WEBCAST)
+        self.expect(webcast is not None and webcast["revision"] == 2 and webcast["formats"] == ["text", "video"]
+                    and webcast["first_seen_at"] == webcast_seen,
+                    "speech text joined the webcast's talk without moving its first detection")
         second = self.talk(BOE_SECOND)
         self.expect(second is not None, "speech published during the outage found after recovery")
         if second:
@@ -274,8 +318,8 @@ class Replay:
         self.log("  freshness: " + json.dumps({k: overall[k] for k in (
             "talks", "measured", "within_target", "late", "missed_by_frequent_check", "share_within_target",
             "p50_seconds", "p95_seconds", "unknown_clock", "evidence")}))
-        self.expect(overall["measured"] == 4 and overall["within_target"] == 2 and overall["late"] == 2,
-                    "4 talks measured: 2 within target, the outage catch-up and the reconciliation miss count as failures")
+        self.expect(overall["measured"] == 5 and overall["within_target"] == 3 and overall["late"] == 2,
+                    "5 talks measured: 3 within target, the outage catch-up and the reconciliation miss count as failures")
         self.expect(overall["missed_by_frequent_check"] == 1 and overall["unknown_clock"] == 1,
                     "1 reconciliation miss and 1 talk without an exact clock reported separately")
         self.expect(overall["evidence"] == "insufficient", "fewer than 20 measured talks marked insufficient evidence")
