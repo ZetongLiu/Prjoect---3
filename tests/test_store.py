@@ -1,0 +1,228 @@
+"""How readings become talks: corrections, versions, catch-up readings and gaps.
+
+Intent: the approved plan keeps corrections and withdrawals on the visible
+record without resetting first detection, treats translations and other
+versions as variants of one talk whose publication clock stays with the first
+material, prefers the bank's original, excludes initial backfill from every
+listing, keeps the daily catch-up apart from the frequent check, and reports
+when a catch-up could not cover a gap. Entries are modelled on the ECB's
+press feed (Christine Lagarde, President; Luis de Guindos, Vice-President)
+and the Federal Reserve Board's feeds (Kevin M. Warsh, Chair); one reading
+uses Banca d'Italia's recorded main and yearly listings.
+"""
+import os
+import shutil
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta, timezone
+
+from cbtalks.adapters import ADAPTERS, Context
+from cbtalks.models import Item, Published
+from cbtalks.registry import REGISTRY
+from cbtalks.store import Store, iso, open_store
+
+from support import recorded, recorded_at
+
+REC = recorded()
+NOW = recorded_at(REC)
+
+ECB = REGISTRY.office("ea")
+ECB_FEED = ECB.routes[0]
+FED = REGISTRY.office("us")
+FED_FEED = FED.routes[0]
+START = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+HEARING = "Hearing at the Committee on Economic and Monetary Affairs of the European Parliament"
+PAGE = "https://www.ecb.europa.eu/press/key/date/2026/html/ecb.sp261201~5d1a7b2c3e.{}.html"
+
+
+def exact(at):
+    return Published(at=at, local_date=at.date(), precision="minute", provenance="feed pubDate")
+
+
+def ecb_entry(key, *, title=HEARING, speaker="Christine Lagarde", language="en", variant="original",
+              published=None, refs=(), formats=("text",)):
+    return Item(route_id=ECB_FEED.id, key=key, url=PAGE.format(language), title=title, language=language,
+                kind="speech", credit=speaker, published=published or exact(START + timedelta(hours=6)),
+                formats=formats, variant=variant, refs=refs, extra={"speakers": [(speaker, "")]})
+
+
+def fed_entry(key, day, posted=True):
+    """A listing entry dated `day`: its posting date, or with posted=False only the day it was given."""
+    return Item(route_id=FED_FEED.id, key=key, url=f"https://www.federalreserve.gov/newsevents/speech/{key}.htm",
+                title=f"Speech {key}", language="en", kind="speech", credit="Chair Kevin M. Warsh",
+                published=Published(local_date=day, precision="date", provenance="feed date") if posted else Published(),
+                event_date=None if posted else day, extra={"speakers": [("Kevin M. Warsh", "Chair")]})
+
+
+class Readings(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.store = Store(open_store(os.path.join(self.tmp, "cbtalks.sqlite3")))
+        for office in (ECB, FED):
+            for route in office.routes:
+                self.store.ensure_route(office, route, START)
+
+    def tearDown(self):
+        self.store.conn.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def read(self, office, route, items, when, mode="poll"):
+        return self.store.apply_check(office, route, items, mode=mode, started=when, now=when,
+                                      next_due=when + timedelta(minutes=5), etag=None, last_modified=None,
+                                      tz_date=lambda instant: instant.date())
+
+    def ecb(self, items, minutes):
+        return self.read(ECB, ECB_FEED, items, START + timedelta(minutes=minutes))
+
+    def talks(self):
+        return self.store.conn.execute("SELECT * FROM talks ORDER BY id").fetchall()
+
+
+class Corrections(Readings):
+    def setUp(self):
+        super().setUp()
+        self.ecb([], 0)  # baseline: monitoring starts here
+
+    def test_entry_corrected_to_a_deputy_is_withdrawn(self):
+        self.ecb([ecb_entry("a")], 400)
+        self.ecb([ecb_entry("a", speaker="Luis de Guindos")], 405)
+        talk = self.talks()[0]
+        self.assertEqual((talk["withdrawn_at"], talk["revision"]), (iso(START + timedelta(minutes=405)), 2))
+
+    def test_accepted_correction_updates_the_shown_talk_but_not_its_first_detection(self):
+        self.ecb([ecb_entry("a", title="Hearing at the ECON Committee")], 400)
+        self.ecb([ecb_entry("a")], 405)
+        talk = self.talks()[0]
+        self.assertEqual((talk["title"], talk["revision"]), (HEARING, 2))
+        self.assertEqual((talk["first_seen_at"], talk["available_at"]),
+                         (iso(START + timedelta(minutes=400)),) * 2)
+
+    def test_unchanged_entry_is_not_a_revision(self):
+        self.ecb([ecb_entry("a")], 400)
+        self.ecb([ecb_entry("a")], 405)
+        self.assertEqual(self.talks()[0]["revision"], 1)
+
+    def test_entry_only_waiting_for_material_keeps_the_talk(self):
+        self.ecb([ecb_entry("a")], 400)
+        self.ecb([ecb_entry("a", formats=())], 405)
+        self.assertIsNone(self.talks()[0]["withdrawn_at"])
+
+
+class Versions(Readings):
+    def setUp(self):
+        super().setUp()
+        self.ecb([], 0)
+
+    def test_original_arriving_later_is_shown_without_moving_first_detection(self):
+        self.ecb([ecb_entry("de", language="de", variant="version", title="Anhörung im ECON-Ausschuss",
+                            refs=(PAGE.format("en"),))], 400)
+        self.ecb([ecb_entry("en")], 405)
+        (talk,) = self.talks()
+        self.assertEqual((talk["language"], talk["title"]), ("en", HEARING))
+        self.assertEqual(talk["first_seen_at"], iso(START + timedelta(minutes=400)))
+
+    def test_later_translation_does_not_supply_the_publication_clock(self):
+        dated = Published(local_date=date(2026, 12, 1), precision="date", provenance="feed date")
+        self.ecb([ecb_entry("en", published=dated, refs=(PAGE.format("de"),))], 400)
+        self.ecb([ecb_entry("de", language="de", variant="translation", title="Anhörung im ECON-Ausschuss",
+                            published=exact(START + timedelta(minutes=398)))], 405)
+        (talk,) = self.talks()
+        self.assertEqual((talk["published_at"], talk["published_precision"]), (None, "date"))
+
+
+class RecordedVersions(Readings):
+    def test_material_of_one_talk_joins_and_the_questions_afterwards_stay_apart(self):
+        # The Bank of Canada's English and French feeds on 15 December, recorded
+        # from the live sites: the Governor's speech text, its summary and its
+        # webcast in each language, then a media availability on its own video.
+        office = REGISTRY.office("ca")
+        for route in office.routes:
+            self.store.ensure_route(office, route, NOW)
+            items = ADAPTERS[route.adapter](Context(office=office, route=route, now=NOW, mode="poll", _get=REC.get))
+            self.read(office, route, items, NOW)
+        talks = {}
+        for row in self.store.conn.execute("SELECT talk_id, url FROM variants WHERE event_date='2026-12-15'"):
+            talks.setdefault(row["talk_id"], set()).add(row["url"].rstrip("/").rsplit("/", 1)[1])
+        self.assertCountEqual(talks.values(), [
+            {"financial-stability-in-the-age-of-ai", "la-stabilite-financiere-a-lere-de-lia",
+             "ai-brings-new-risks-to-financial-stability", "lia-pose-nouveaux-risques-stabilite-financiere",
+             "speech-greater-vancouver-board-of-trade-2026-12-15",
+             "discours-chambre-commerce-grand-vancouver-2026-12-15"},
+            {"media-availability-greater-vancouver-board-trade-2026-12-15",
+             "point-de-presse-chambre-de-commerce-grand-vancouver-2026-12-15"},
+        ])
+
+
+class CatchUp(Readings):
+    def fed(self, items, minutes, mode="poll"):
+        return self.read(FED, FED_FEED, items, START + timedelta(minutes=minutes), mode=mode)
+
+    def state(self):
+        return self.store.route_state(FED_FEED.id)
+
+    def test_first_catch_up_reading_is_its_own_baseline(self):
+        self.fed([fed_entry("warsh20261120a", date(2026, 11, 20))], 0)
+        self.fed([fed_entry("warsh20261120a", date(2026, 11, 20))], 5)
+        # The deeper listing's first reading holds an older entry dated only
+        # by when it was given: history, not a miss.
+        old = fed_entry("warsh20260611a", date(2026, 6, 11), posted=False)
+        self.fed([old], 10, mode="reconcile")
+        self.fed([old, fed_entry("warsh20261201a", date(2026, 12, 1))], 15, mode="reconcile")
+        rows = {t["url"].rsplit("/", 1)[1]: (t["historical"], t["found_by"]) for t in self.talks()}
+        self.assertEqual(rows["warsh20260611a.htm"], (1, "baseline"))
+        self.assertEqual(rows["warsh20261201a.htm"], (0, "reconcile"))
+
+    def test_entry_on_the_main_listing_is_never_a_catch_up_find(self):
+        self.fed([fed_entry("warsh20261120a", date(2026, 11, 20))], 0)
+        self.fed([], 5, mode="reconcile")
+        self.fed([fed_entry("warsh20261120a", date(2026, 11, 20)), fed_entry("warsh20261201a", date(2026, 12, 1))],
+                 10)
+        self.assertEqual(self.talks()[-1]["found_by"], "poll")
+
+    def test_failed_catch_up_leaves_the_main_listing_alone(self):
+        self.fed([fed_entry("warsh20261120a", date(2026, 11, 20))], 0)
+        before = self.state()
+        failed = START + timedelta(minutes=7)
+        self.store.record_failure(FED_FEED.id, "reconcile", failed, failed, "network", "timed out",
+                                  failed + timedelta(hours=1))
+        after = self.state()
+        self.assertEqual([after[k] for k in ("last_success_at", "next_due_at", "consecutive_failures", "last_error")],
+                         [before[k] for k in ("last_success_at", "next_due_at", "consecutive_failures", "last_error")])
+        self.assertEqual((after["reconcile_failures"], after["reconcile_due_at"]),
+                         (1, iso(failed + timedelta(hours=1))))
+
+    def test_reading_sharing_nothing_with_the_last_one_starts_a_catch_up(self):
+        self.fed([fed_entry("a", date(2026, 11, 20)), fed_entry("b", date(2026, 11, 21))], 0)
+        self.fed([fed_entry("c", date(2026, 12, 1)), fed_entry("d", date(2026, 12, 1))], 5)
+        state = self.state()
+        self.assertEqual((state["gap_kind"], state["reconcile_due_at"], state["gap_closed_at"]),
+                         ("no overlap", iso(START + timedelta(minutes=5)), None))
+        self.fed([fed_entry("b", date(2026, 11, 21))], 6, mode="reconcile")
+        self.assertEqual(self.state()["gap_closed_at"], iso(START + timedelta(minutes=6)))
+
+    def test_gap_on_a_route_with_only_one_listing_stays_reported(self):
+        self.ecb([ecb_entry("a")], 0)
+        self.ecb([ecb_entry("b")], 5)
+        state = self.store.route_state(ECB_FEED.id)
+        self.assertEqual((state["gap_kind"], state["gap_closed_at"]), ("first page only", None))
+
+    def test_open_entries_are_counted_for_the_next_reading(self):
+        self.ecb([ecb_entry("a", formats=()), ecb_entry("b")], 0)
+        self.assertEqual(self.store.route_state(ECB_FEED.id)["open_items"], 1)
+
+    def test_entry_a_catch_up_listing_repeats_is_not_a_correction(self):
+        # Banca d'Italia's yearly listing repeats the main page's entries in a
+        # layout of its own, recorded from the live site.
+        office = REGISTRY.office("it")
+        route = office.routes[0]
+        self.store.ensure_route(office, route, NOW)
+        for minutes, mode in ((0, "poll"), (5, "reconcile")):
+            items = ADAPTERS[route.adapter](Context(office=office, route=route, now=NOW, mode=mode, _get=REC.get))
+            self.read(office, route, items, NOW + timedelta(minutes=minutes), mode=mode)
+        revisions = {t["url"].split("/")[-2]: t["revision"] for t in self.talks()}
+        self.assertEqual(revisions["20261002-panetta"], 1)
+        self.assertEqual(set(revisions.values()), {1})
+
+
+if __name__ == "__main__":
+    unittest.main()

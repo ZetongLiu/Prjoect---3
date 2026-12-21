@@ -1,14 +1,17 @@
 """The polling worker: reads each route on its schedule, independent of readers.
 
-Reads run in a small thread pool so one slow bank does not hold up the others;
-every write happens on the worker's own thread, one transaction per reading.
+Reads run in a pool that lives as long as the worker, so a slow bank holds up
+only itself: each reading is recorded when it finishes, with its own times,
+while the schedule and the heartbeat carry on. Every write happens on the
+worker's own thread, one transaction per reading.
 """
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Callable, Optional
@@ -24,6 +27,11 @@ log = logging.getLogger("cbtalks.worker")
 RECONCILE_EVERY = timedelta(hours=24)
 MAX_BACKOFF = timedelta(hours=1)
 BLOCKED_RECHECK = timedelta(hours=1)
+# A server's Retry-After is honoured up to this long.
+MAX_RETRY_AFTER = timedelta(hours=24)
+# Beyond this many doublings the backoff is at its ceiling anyway; capping the
+# exponent keeps the arithmetic small however long a source stays down.
+_MAX_DOUBLINGS = 16
 
 
 @dataclass
@@ -42,6 +50,20 @@ def _local_date_fn(tz: str):
     return lambda instant: instant.astimezone(z).date()
 
 
+def backoff(interval_s: int, failures: int, retry_after: Optional[float] = None, blocked: bool = False) -> timedelta:
+    """Wait before the next attempt after failures consecutive failures."""
+    if blocked:
+        delay = BLOCKED_RECHECK
+    else:
+        doublings = min(max(failures - 1, 0), _MAX_DOUBLINGS)
+        delay = min(timedelta(seconds=interval_s * 2 ** doublings), MAX_BACKOFF)
+    if retry_after is not None and not math.isnan(retry_after):
+        # Bounded as a number first: a header of many digits reads as infinity.
+        seconds = min(max(retry_after, 0.0), MAX_RETRY_AFTER.total_seconds())
+        delay = max(delay, timedelta(seconds=seconds))
+    return delay
+
+
 class Worker:
     def __init__(self, registry: Registry, store: Store, get: Callable, clock, parallel: int = 6):
         self.registry = registry
@@ -52,6 +74,8 @@ class Worker:
         self.caches: dict[str, dict] = {}
         self.started = clock.now()
         self.cycles = 0
+        self.pool: Optional[ThreadPoolExecutor] = None
+        self.in_flight: dict[Future, tuple[str, str]] = {}
         now = clock.now()
         routes = list(registry.routes())
         for index, (office, route) in enumerate(routes):
@@ -60,27 +84,31 @@ class Worker:
 
     # ------------------------------------------------------------------ schedule
     def due(self, now: datetime) -> list[tuple[Office, Route, str]]:
+        """Readings due now, at most one per route: its poll first, then its catch-up."""
+        busy = {route_id for route_id, _ in self.in_flight.values()}
         out = []
         for office, route in self.registry.routes():
-            if route.adapter not in ADAPTERS:
+            if route.adapter not in ADAPTERS or route.id in busy:
                 continue
             state = self.store.route_state(route.id)
-            next_due = parse_iso(state["next_due_at"]) if state else None
-            if next_due and next_due > now:
+            if state is None:
                 continue
-            mode = "poll"
-            since = parse_iso(state["last_reconcile_at"] or state["monitor_since"]) if state else None
-            if since and now - since >= RECONCILE_EVERY:
-                mode = "reconcile"
-            out.append((office, route, mode))
+            poll_due = parse_iso(state["next_due_at"])
+            if poll_due is None or poll_due <= now:
+                out.append((office, route, "poll"))
+                continue
+            catch_up = parse_iso(state["reconcile_due_at"])
+            if route.reconcile_urls and catch_up is not None and catch_up <= now:
+                out.append((office, route, "reconcile"))
         return out
 
     def next_wake(self, now: datetime) -> datetime:
         dues = []
         for _, route in self.registry.routes():
             state = self.store.route_state(route.id)
-            if state and state["next_due_at"]:
-                dues.append(parse_iso(state["next_due_at"]))
+            for column in ("next_due_at", "reconcile_due_at"):
+                if state and state[column]:
+                    dues.append(parse_iso(state[column]))
         return min(dues) if dues else now + timedelta(seconds=30)
 
     # ------------------------------------------------------------------ reading
@@ -103,9 +131,20 @@ class Worker:
             reading.error = err
         return reading
 
+    def _job(self, office: Office, route: Route, mode: str, now: datetime) -> tuple:
+        state = self.store.route_state(route.id)
+        # A listing whose entries can change without the page changing (a
+        # webcast about to start, a detail page not read yet, a credit the
+        # registry may learn) is read in full, never as "not modified".
+        conditional = mode == "poll" and state is not None and not state["open_items"]
+        etag = state["etag"] if conditional else None
+        last_modified = state["last_modified"] if conditional else None
+        return office, route, mode, now, etag, last_modified
+
     def record(self, reading: Reading) -> list[int]:
         now = self.clock.now()
         route = reading.route
+        catch_up = reading.mode == "reconcile"
         if reading.error is not None:
             err = reading.error
             if isinstance(err, FetchError) and err.kind == "not-modified":
@@ -113,51 +152,47 @@ class Worker:
                                                now + timedelta(seconds=route.interval_s))
                 return []
             state = self.store.route_state(route.id)
-            failures = (state["consecutive_failures"] if state else 0) + 1
+            failures = (state["reconcile_failures" if catch_up else "consecutive_failures"] if state else 0) + 1
             if isinstance(err, FetchError):
                 kind = err.kind
             elif isinstance(err, ShapeError):
                 kind = "shape"
             else:
                 kind = "adapter"
-            if kind == "blocked":
-                delay = BLOCKED_RECHECK
-            else:
-                delay = min(timedelta(seconds=route.interval_s * 2 ** (failures - 1)), MAX_BACKOFF)
-            if isinstance(err, FetchError) and err.retry_after:
-                delay = max(delay, timedelta(seconds=err.retry_after))
+            delay = backoff(route.interval_s, failures, getattr(err, "retry_after", None), kind == "blocked")
             self.store.record_failure(route.id, reading.mode, reading.started, now, kind,
                                       f"{type(err).__name__}: {err}", now + delay)
             return []
         headers = reading.headers or {}
         outcome = self.store.apply_check(
             reading.office, route, reading.items or [], mode=reading.mode, started=reading.started, now=now,
-            next_due=now + timedelta(seconds=route.interval_s),
+            next_due=now + (RECONCILE_EVERY if catch_up else timedelta(seconds=route.interval_s)),
             etag=headers.get("etag"), last_modified=headers.get("last-modified"),
             tz_date=_local_date_fn(route.tz),
         )
-        self.store.mark_available(self.clock.now())
         return outcome.new_talks
 
     def run_once(self) -> list[int]:
-        """Read every due route once. Returns the ids of talks created."""
-        now = self.clock.now()
-        due = self.due(now)
+        """Read every due route once, one after another. Returns the ids of talks created."""
         created: list[int] = []
-        if not due:
-            return created
-        jobs = []
-        for office, route, mode in due:
-            state = self.store.route_state(route.id)
-            validators = (state["etag"], state["last_modified"]) if state else (None, None)
-            jobs.append((office, route, mode, *validators))
-        if self.parallel <= 1:
-            readings = [self.read(o, r, m, now, e, lm) for o, r, m, e, lm in jobs]
-        else:
-            with ThreadPoolExecutor(max_workers=self.parallel) as pool:
-                readings = list(pool.map(lambda j: self.read(j[0], j[1], j[2], now, j[3], j[4]), jobs))
-        for reading in readings:
-            created += self.record(reading)
+        for office, route, mode in self.due(self.clock.now()):
+            created += self.record(self.read(*self._job(office, route, mode, self.clock.now())))
+        self.cycles += 1
+        return created
+
+    def step(self, timeout: float) -> list[int]:
+        """Start due readings in the pool, then record those finished within timeout seconds."""
+        if self.pool is None:
+            self.pool = ThreadPoolExecutor(max_workers=self.parallel, thread_name_prefix="cbtalks-read")
+        for office, route, mode in self.due(self.clock.now()):
+            future = self.pool.submit(self.read, *self._job(office, route, mode, self.clock.now()))
+            self.in_flight[future] = (route.id, mode)
+        created: list[int] = []
+        if self.in_flight:
+            done, _ = wait(list(self.in_flight), timeout=timeout, return_when=FIRST_COMPLETED)
+            for future in done:
+                self.in_flight.pop(future)
+                created += self.record(future.result())
         self.cycles += 1
         return created
 
@@ -165,10 +200,19 @@ class Worker:
         self.store.beat(os.getpid(), self.started, self.clock.now(), self.cycles)
 
     def run_forever(self, stop: threading.Event, max_sleep: float = 15.0) -> None:
-        while not stop.is_set():
-            created = self.run_once()
-            if created:
-                log.info("new talks: %s", created)
-            self.beat()
-            wait = (self.next_wake(self.clock.now()) - self.clock.now()).total_seconds()
-            stop.wait(max(1.0, min(max_sleep, wait)))
+        try:
+            while not stop.is_set():
+                if self.parallel <= 1:
+                    created = self.run_once()
+                else:
+                    wake = (self.next_wake(self.clock.now()) - self.clock.now()).total_seconds()
+                    created = self.step(max(1.0, min(max_sleep, wake)))
+                if created:
+                    log.info("new talks: %s", created)
+                self.beat()
+                if self.parallel <= 1 or not self.in_flight:
+                    wake = (self.next_wake(self.clock.now()) - self.clock.now()).total_seconds()
+                    stop.wait(max(1.0, min(max_sleep, wake)))
+        finally:
+            if self.pool is not None:
+                self.pool.shutdown(wait=False, cancel_futures=True)
