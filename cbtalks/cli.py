@@ -62,22 +62,33 @@ def cmd_serve(args, stop: threading.Event | None = None) -> int:
     from .clock import SystemClock
     from .reader import serve
     from .registry import REGISTRY
-    from .store import open_store
 
-    open_store(_db(args)).close()  # create the schema if the worker has not run yet
+    # Read-only: until the worker has created the database, the page says so.
     serve(_db(args), REGISTRY, SystemClock(), host=args.host, port=args.port, stop=stop)
     return 0
 
 
 def cmd_run(args) -> int:
+    from .clock import SystemClock
+    from .reader import make_server
+    from .registry import REGISTRY
+
     stop = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda *_: stop.set())
-    server = threading.Thread(target=cmd_serve, args=(args, stop), daemon=True)
-    server.start()
-    cmd_worker(args, stop)
-    return 0
+    # Bind first, here, so a port already in use stops the command before any
+    # reading starts instead of leaving a worker running with no page.
+    server = make_server(_db(args), REGISTRY, SystemClock(), host=args.host, port=args.port)
+    logging.getLogger("cbtalks").warning("tracker page on http://%s:%d/", args.host, server.server_address[1])
+    pages = threading.Thread(target=server.serve_forever, name="cbtalks-page", daemon=True)
+    pages.start()
+    try:
+        return cmd_worker(args, stop)
+    finally:
+        stop.set()
+        server.shutdown()
+        server.server_close()
 
 
 def cmd_health(args) -> int:
@@ -100,6 +111,9 @@ def cmd_freshness(args) -> int:
     from .registry import REGISTRY
     from .store import open_readonly
 
+    if not os.path.exists(_db(args)):
+        print(json.dumps({"error": f"no database at {_db(args)}"}))
+        return 1
     report = freshness_report(open_readonly(_db(args)), REGISTRY, SystemClock().now())
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

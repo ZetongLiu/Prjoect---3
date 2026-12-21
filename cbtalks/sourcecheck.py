@@ -1,9 +1,8 @@
-"""Live check of every office's official channel.
+"""Live check of every office's official channels, main and deeper listings.
 
-An office counts as covered only when its channel answers in the expected
-shape and shows at least one real entry credited to the head in office. The
-check also reports an entry it excluded, as evidence that attribution does
-more than accept everything.
+An office counts as covered only when its channels answer in the expected
+shape and show both a real entry credited to the head in office and an entry
+credibly left out (see cbtalks.verification).
 """
 from __future__ import annotations
 
@@ -16,6 +15,7 @@ from .adapters import ADAPTERS, Context, ShapeError
 from .attribution import decide
 from .fetch import FetchError
 from .registry_types import Registry
+from .verification import CREDIBLE_EXCLUSIONS, verdict
 
 
 @dataclass
@@ -23,7 +23,7 @@ class OfficeCheck:
     office: str
     jurisdiction: str
     bank: str
-    status: str  # covered | no-head-entry | blocked | failed | not-integrated
+    status: str  # covered | head only | exclusion only | unverified | blocked | failed | not-integrated
     detail: str = ""
     routes: list[str] = field(default_factory=list)
     entries: int = 0
@@ -78,14 +78,18 @@ def check_sources(registry: Registry, get, clock, only: Optional[list[str]] = No
             except Exception as err:
                 errors.append(("adapter", f"{route.url}: {type(err).__name__}: {err}"))
                 continue
+            # A check reads the main and the deeper listings, which repeat entries.
+            seen: set[str] = set()
             for item in items:
+                if item.key in seen:
+                    continue
+                seen.add(item.key)
                 decision = decide(office, item)
                 outcomes[decision.outcome] += 1
                 precision[item.published.precision or "unknown"] += 1
                 if decision.accepted and result.head_example is None:
                     result.head_example = _example(item, decision)
-                if (not decision.accepted and result.excluded_example is None
-                        and decision.outcome in ("non-head", "notice", "outside-tenure", "not-talk", "upcoming")):
+                if result.excluded_example is None and decision.outcome in CREDIBLE_EXCLUSIONS:
                     result.excluded_example = _example(item, decision)
                 result.entries += 1
         result.outcomes = dict(outcomes)
@@ -94,12 +98,14 @@ def check_sources(registry: Registry, get, clock, only: Optional[list[str]] = No
             kinds = {k for k, _ in errors}
             result.status = "blocked" if kinds == {"blocked"} else "failed"
             result.detail = "; ".join(m for _, m in errors)
-        elif result.head_example is None:
-            result.status = "no-head-entry"
-            result.detail = "channel read, but no entry on it is credited to the head in office"
         else:
-            result.status = "covered"
-            result.detail = "; ".join(m for _, m in errors)
+            found = verdict(result.head_example, result.excluded_example)
+            result.status = "covered" if found == "verified" else found
+            missing = {"head only": "no entry credibly left out",
+                       "exclusion only": "no entry credited to the head in office",
+                       "unverified": "neither an entry credited to the head nor one credibly left out"}
+            notes = ([f"channel read, but {missing[found]}"] if found in missing else []) + [m for _, m in errors]
+            result.detail = "; ".join(notes)
         results.append(result)
     return results
 

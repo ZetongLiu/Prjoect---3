@@ -1,16 +1,18 @@
 """How quickly the tracker shows a head's new talk after the bank publishes it.
 
-The target: a talk shows in the tracker within 15 minutes of the bank's own
-publication time. Only talks whose source states a publication time to the
-minute with a known zone can be measured against it; for the rest the
-report counts them and, where the listing was read just before and just after
-the entry appeared, reports that bracket separately. Dates are never turned
-into midnights.
+The target: a talk can be read in the tracker within 15 minutes of the bank's
+own publication time, for 95% of measured talks over a rolling 30 days. Only
+talks whose first material states a publication time to the minute with a
+known zone can be measured; a later version (a translation, a recording) never
+supplies the clock. For the rest the report counts them and, where the listing
+was read just before and just after the material appeared, reports that
+bracket separately. Dates are never turned into midnights.
 
-A talk found by the daily reconciliation was missed by the frequent check,
-so it counts as a failure even when its measured lag looks short. A talk
-found when a source came back after an outage counts by its real lag, which
-is usually long.
+The lag runs from publication to the moment the reader could serve the talk;
+the moment the worker first saw it is reported beside it. A talk found by the
+daily catch-up was missed by the frequent check, so it counts as a failure
+even when its lag looks short. A talk found when a source came back after an
+outage counts by its real lag, which is usually long.
 """
 from __future__ import annotations
 
@@ -22,8 +24,10 @@ from typing import Optional
 from .models import EXACT_PRECISIONS
 from .registry_types import Registry
 from .store import iso, parse_iso
+from .verification import office_verdicts
 
 TARGET = timedelta(minutes=15)
+GOAL = 0.95
 WINDOW = timedelta(days=30)
 MIN_EVIDENCE = 20
 # A detection up to two minutes "before" publication is clock disagreement
@@ -40,42 +44,41 @@ def nearest_rank(values: list[float], pct: float) -> Optional[float]:
     return ordered[rank - 1]
 
 
-def publication_clock(talk: sqlite3.Row, variants: list[sqlite3.Row]) -> tuple[Optional[datetime], str]:
-    """The upstream publication instant a talk is measured from.
-
-    The earliest exact time among its variants that is not after the talk's
-    first detection (a translation published later does not move the clock);
-    failing that, the first variant's own value.
-    """
-    first_seen = parse_iso(talk["first_seen_at"])
-    exact = [parse_iso(v["published_at"]) for v in variants
-             if v["published_at"] and v["published_precision"] in EXACT_PRECISIONS]
-    usable = [t for t in exact if t <= first_seen + SKEW]
-    if usable:
-        return min(usable), "earliest exact variant time"
+def publication_clock(talk: sqlite3.Row) -> Optional[datetime]:
+    """The exact publication instant of the material that created the talk, if stated."""
     if talk["published_at"] and talk["published_precision"] in EXACT_PRECISIONS:
-        return parse_iso(talk["published_at"]), "first variant's time"
-    return None, "no exact time"
+        return parse_iso(talk["published_at"])
+    return None
 
 
 def _bucket() -> dict:
-    return {"lags": [], "within": 0, "late": 0, "missed_by_poll": 0, "unknown_clock": 0,
+    return {"lags": [], "detections": [], "within": 0, "late": 0, "missed_by_poll": 0, "unknown_clock": 0,
             "inconsistent": 0, "bounded": [], "talks": 0}
 
 
 def _finish(bucket: dict) -> dict:
     lags = bucket.pop("lags")
+    detections = bucket.pop("detections")
     bounded = bucket.pop("bounded")
     measured = len(lags)
+    share = round(bucket["within"] / measured, 4) if measured else None
+    if measured < MIN_EVIDENCE:
+        result = "insufficient evidence"
+    else:
+        result = "meets goal" if share >= GOAL else "below goal"
     return {
         "talks": bucket["talks"],
+        "eligible": bucket["talks"] - bucket["unknown_clock"],
         "measured": measured,
         "within_target": bucket["within"],
         "late": bucket["late"],
         "missed_by_frequent_check": bucket["missed_by_poll"],
-        "share_within_target": round(bucket["within"] / measured, 4) if measured else None,
+        "share_within_target": share,
+        "result": result,
         "p50_seconds": nearest_rank(lags, 50),
         "p95_seconds": nearest_rank(lags, 95),
+        "detection_p50_seconds": nearest_rank(detections, 50),
+        "detection_p95_seconds": nearest_rank(detections, 95),
         "unknown_clock": bucket["unknown_clock"],
         "inconsistent_clock": bucket["inconsistent"],
         "evidence": "sufficient" if measured >= MIN_EVIDENCE else "insufficient",
@@ -90,23 +93,29 @@ def _finish(bucket: dict) -> dict:
 
 def freshness_report(conn: sqlite3.Connection, registry: Registry, now: datetime) -> dict:
     since = now - WINDOW
-    talks = conn.execute(
-        "SELECT * FROM talks WHERE historical=0 AND first_seen_at>=? AND first_seen_at<=? ORDER BY first_seen_at",
-        (iso(since), iso(now)),
+    # Timed talks belong to the window by when the bank published them; talks
+    # without a stated time, by when the tracker first saw them.
+    candidates = conn.execute(
+        """SELECT * FROM talks WHERE historical=0 AND withdrawn_at IS NULL AND (published_at>=? OR first_seen_at>=?)
+           ORDER BY first_seen_at""",
+        (iso(since), iso(since)),
     ).fetchall()
+    talks = [t for t in candidates if since <= (publication_clock(t) or parse_iso(t["first_seen_at"])) <= now]
+    verdicts = office_verdicts(conn)
     overall = _bucket()
-    by_office: dict[str, dict] = {}
+    by_office: dict[str, dict] = {office.id: _bucket() for office in registry.offices}
     rows = []
+    from_unverified = 0
     for talk in talks:
-        variants = conn.execute(
-            "SELECT * FROM variants WHERE talk_id=? ORDER BY first_seen_at, id", (talk["id"],)
-        ).fetchall()
         bucket = by_office.setdefault(talk["office_id"], _bucket())
+        available = parse_iso(talk["available_at"] or talk["first_seen_at"])
         first_seen = parse_iso(talk["first_seen_at"])
         missed = talk["found_by"] == "reconcile"
-        clock, basis = publication_clock(talk, variants)
+        if verdicts.get(talk["office_id"]) != "verified":
+            from_unverified += 1
+        clock = publication_clock(talk)
         row = {"talk_id": talk["id"], "office": talk["office_id"], "found_by": talk["found_by"],
-               "clock_basis": basis, "lag_seconds": None, "result": None}
+               "published_at": iso(clock), "lag_seconds": None, "detection_seconds": None, "result": None}
         for b in (overall, bucket):
             b["talks"] += 1
             if missed:
@@ -121,8 +130,8 @@ def freshness_report(conn: sqlite3.Connection, registry: Registry, now: datetime
             row["result"] = "unknown-clock"
             rows.append(row)
             continue
-        lag = first_seen - clock
-        if lag < -SKEW:
+        lag = available - clock
+        if first_seen - clock < -SKEW:
             for b in (overall, bucket):
                 b["inconsistent"] += 1
             row["result"] = "inconsistent-clock"
@@ -130,31 +139,38 @@ def freshness_report(conn: sqlite3.Connection, registry: Registry, now: datetime
             rows.append(row)
             continue
         seconds = max(0.0, lag.total_seconds())
+        detection = max(0.0, (first_seen - clock).total_seconds())
         on_time = seconds <= TARGET.total_seconds() and not missed
         for b in (overall, bucket):
             b["lags"].append(seconds)
+            b["detections"].append(detection)
             if on_time:
                 b["within"] += 1
             else:
                 b["late"] += 1
         row["lag_seconds"] = seconds
+        row["detection_seconds"] = detection
         row["result"] = "within-target" if on_time else ("missed-by-frequent-check" if missed else "late")
         rows.append(row)
 
-    unverified = []
-    for office in registry.offices:
-        states = [conn.execute("SELECT last_success_at FROM route_state WHERE route_id=?", (r.id,)).fetchone()
-                  for r in office.routes]
-        if not any(s and s["last_success_at"] for s in states):
-            unverified.append(office.id)
-
+    incomplete = [
+        {"route": r["route_id"], "office": r["office_id"], "since": r["gap_at"], "kind": r["gap_kind"]}
+        for r in conn.execute(
+            "SELECT route_id, office_id, gap_at, gap_kind FROM route_state "
+            "WHERE gap_at IS NOT NULL AND gap_closed_at IS NULL AND gap_at>=? ORDER BY gap_at",
+            (iso(since),),
+        )
+    ]
     return {
         "generated_at": iso(now),
         "window_days": WINDOW.days,
         "target_seconds": int(TARGET.total_seconds()),
+        "goal_share": GOAL,
         "minimum_evidence": MIN_EVIDENCE,
         "overall": _finish(overall),
-        "by_office": {office_id: _finish(b) for office_id, b in sorted(by_office.items())},
-        "offices_without_a_verified_source": unverified,
+        "by_office": {o.id: {"bank": o.bank, **_finish(by_office[o.id])} for o in registry.offices},
+        "offices_without_a_verified_source": [o.id for o in registry.offices if verdicts.get(o.id) != "verified"],
+        "talks_from_unverified_sources": from_unverified,
+        "incomplete_catch_up": incomplete,
         "talks": rows,
     }

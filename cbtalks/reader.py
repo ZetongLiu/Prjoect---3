@@ -8,11 +8,16 @@ blocks or changes the worker's writes. The page refreshes itself.
   /api/coverage     office states and worker liveness (see health.py)
   /api/freshness    the freshness report (see freshness.py)
   /healthz          200 when the worker is alive and no source is stale, else 503
+
+Every endpoint but the page answers 503 until the worker has created the
+database; the reader never creates or changes it.
 """
 from __future__ import annotations
 
 import json
 import logging
+import os
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
@@ -30,7 +35,7 @@ PAGE_LIMIT = 300
 
 def talks(conn, registry: Registry, bank: str = "", speaker: str = "", history: bool = False,
           limit: int = PAGE_LIMIT) -> list[dict]:
-    where, params = [], []
+    where, params = ["t.withdrawn_at IS NULL"], []
     if not history:
         where.append("t.historical=0")
     if bank:
@@ -39,16 +44,14 @@ def talks(conn, registry: Registry, bank: str = "", speaker: str = "", history: 
     if speaker:
         where.append("t.speaker=?")
         params.append(speaker)
-    sql = "SELECT t.* FROM talks t"
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY t.first_seen_at DESC, t.id DESC LIMIT ?"
+    sql = "SELECT t.* FROM talks t WHERE " + " AND ".join(where) + " ORDER BY t.first_seen_at DESC, t.id DESC LIMIT ?"
     params.append(limit)
     offices = {o.id: o for o in registry.offices}
     out = []
     for t in conn.execute(sql, params).fetchall():
         variants = conn.execute(
-            "SELECT * FROM variants WHERE talk_id=? ORDER BY first_seen_at, id", (t["id"],)).fetchall()
+            "SELECT * FROM variants WHERE talk_id=? AND withdrawn_at IS NULL ORDER BY first_seen_at, id",
+            (t["id"],)).fetchall()
         office = offices.get(t["office_id"])
         formats = sorted({f for v in variants for f in v["formats"].split(",") if f})
         out.append({
@@ -63,7 +66,7 @@ def talks(conn, registry: Registry, bank: str = "", speaker: str = "", history: 
             "language": t["language"],
             "kind": t["kind"],
             "formats": formats,
-            "url": t["url"],
+            "url": web_link(t["url"]),
             "event_date": t["event_date"],
             "published": {
                 "at": t["published_at"], "local_date": t["published_local_date"],
@@ -72,11 +75,11 @@ def talks(conn, registry: Registry, bank: str = "", speaker: str = "", history: 
             "first_seen_at": t["first_seen_at"],
             "available_at": t["available_at"],
             "updated_at": t["updated_at"],
-            "revision": len(variants),
+            "revision": t["revision"],
             "historical": bool(t["historical"]),
             "found_by": t["found_by"],
             "variants": [{
-                "url": v["url"], "title": v["title"], "language": v["language"], "variant": v["variant"],
+                "url": web_link(v["url"]), "title": v["title"], "language": v["language"], "variant": v["variant"],
                 "formats": v["formats"].split(","), "first_seen_at": v["first_seen_at"],
                 "published_at": v["published_at"], "published_local_date": v["published_local_date"],
                 "published_precision": v["published_precision"],
@@ -85,9 +88,15 @@ def talks(conn, registry: Registry, bank: str = "", speaker: str = "", history: 
     return out
 
 
+def web_link(url: str) -> str:
+    """The address if it is an http(s) link, else nothing: the page links nothing else."""
+    return url if urlsplit(url or "").scheme in ("http", "https") else ""
+
+
 def speakers(conn) -> list[dict]:
     rows = conn.execute(
-        "SELECT office_id, speaker, COUNT(*) AS n FROM talks GROUP BY office_id, speaker ORDER BY office_id, speaker"
+        "SELECT office_id, speaker, COUNT(*) AS n FROM talks WHERE withdrawn_at IS NULL "
+        "GROUP BY office_id, speaker ORDER BY office_id, speaker"
     ).fetchall()
     return [{"office": r["office_id"], "speaker": r["speaker"], "talks": r["n"]} for r in rows]
 
@@ -120,7 +129,15 @@ class _Handler(BaseHTTPRequestHandler):
             if parts.path == "/":
                 self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
                 return
-            conn = open_readonly(self.db_path)
+            if not os.path.exists(self.db_path):
+                self._json({"error": "waiting for the worker to create the database"}, 503)
+                return
+            try:
+                conn = open_readonly(self.db_path)
+                conn.execute("SELECT 1 FROM route_state LIMIT 1")
+            except sqlite3.OperationalError as err:
+                self._json({"error": f"database not ready: {err}"}, 503)
+                return
             try:
                 now = self.clock.now()
                 if parts.path == "/api/talks":
@@ -228,7 +245,8 @@ PAGE = r"""<!doctype html>
   <div id="talks"><p class="muted">Loading…</p></div>
   <h2>Coverage</h2>
   <p class="muted">Healthy: read within three check intervals. Quiet: healthy, no talk for 14 days. Stale: no good reading for
-  more than three intervals. Blocked: the bank refuses this tracker. Unverified: no channel, or never read successfully.</p>
+  more than three intervals. Blocked: the bank refuses this tracker. Unverified: no channel, never read successfully, or no
+  reading has yet shown both a talk by the head and an entry correctly left out.</p>
   <div id="coverage"></div>
 </main>
 <script>
@@ -243,6 +261,10 @@ const ago = (iso, ref) => { if (!iso) return ""; const s = (new Date(ref) - new 
   if (s < 90) return Math.round(s) + " s ago"; if (s < 5400) return Math.round(s / 60) + " min ago";
   if (s < 172800) return Math.round(s / 3600) + " h ago"; return Math.round(s / 86400) + " days ago"; };
 
+// Only web addresses become links; the server already drops anything else.
+const link = (url, text) => /^https?:\/\//i.test(url || "") ?
+  `<a href="${esc(url)}" rel="noopener noreferrer" target="_blank">${esc(text)}</a>` : esc(text);
+
 function publication(p) {
   if (p.at) return `${esc(when(p.at))} <span class="muted">(to the ${esc(p.precision)})</span>`;
   if (p.local_date) return `${esc(p.local_date)} <span class="muted">(date only)</span>`;
@@ -254,11 +276,11 @@ function talkHtml(t) {
   seen.add(t.id);
   const co = t.co_speakers.length ? `, with ${esc(t.co_speakers.join(", "))}` : "";
   const variants = t.variants.length > 1 ? `<details><summary class="muted">${t.variants.length} versions</summary><ul>` +
-    t.variants.map(v => `<li><a href="${esc(v.url)}" rel="noopener" target="_blank">${esc(v.title)}</a>
+    t.variants.map(v => `<li>${link(v.url, v.title)}
       <span class="muted">${esc(v.language)} · ${esc(v.variant)} · ${esc(v.formats.join(", "))} · first seen ${esc(when(v.first_seen_at))}</span></li>`).join("") +
     `</ul></details>` : "";
   return `<div class="talk${fresh ? " new" : ""}" data-id="${t.id}">
-    <div class="title"><a href="${esc(t.url)}" rel="noopener" target="_blank">${esc(t.title)}</a></div>
+    <div class="title">${link(t.url, t.title)}</div>
     <div class="meta">
       <span><b>Bank</b> ${esc(t.bank)}</span>
       <span><b>Speaker</b> ${esc(t.speaker)}, ${esc(t.role)}${co}</span>
@@ -267,7 +289,7 @@ function talkHtml(t) {
       <span><b>Published</b> ${publication(t.published)}</span>
       <span><b>First detected</b> ${esc(when(t.first_seen_at))}${t.historical ? ' <span class="muted">(before monitoring)</span>' : ""}</span>
       <span><b>Revision</b> ${t.revision}${t.updated_at ? " · updated " + esc(when(t.updated_at)) : ""}</span>
-      <span><b>Official link</b> <a href="${esc(t.url)}" rel="noopener" target="_blank">${esc(new URL(t.url).hostname)}</a></span>
+      <span><b>Official link</b> ${link(t.url, t.url ? new URL(t.url).hostname : "none")}</span>
     </div>${variants}</div>`;
 }
 
@@ -278,15 +300,25 @@ function fillSelect(sel, options, keep) {
   sel.value = keep && options.some(([v]) => v === current) ? current : "";
 }
 
+let knownSpeakers = [];
+let latestRequest = 0;
+
 async function loadTalks() {
+  // A speaker who never spoke for the chosen bank would filter everything out.
+  const bank = $("bank").value;
+  if ($("speaker").value && !knownSpeakers.some(s => s.speaker === $("speaker").value && (!bank || s.office === bank)))
+    $("speaker").value = "";
   const q = new URLSearchParams();
-  if ($("bank").value) q.set("bank", $("bank").value);
+  if (bank) q.set("bank", bank);
   if ($("speaker").value) q.set("speaker", $("speaker").value);
   if ($("history").checked) q.set("history", "1");
+  const request = ++latestRequest;
   const res = await fetch("/api/talks?" + q);
   const data = await res.json();
+  // Answers can arrive out of order; only the newest request's answer is shown.
+  if (request !== latestRequest) return;
+  knownSpeakers = data.speakers;
   if ($("bank").length === 1) fillSelect($("bank"), data.offices.map(o => [o.id, `${o.bank} (${o.jurisdiction})`]), true);
-  const bank = $("bank").value;
   fillSelect($("speaker"), data.speakers.filter(s => !bank || s.office === bank).map(s => [s.speaker, s.speaker]), true);
   $("talks").innerHTML = data.talks.length ? data.talks.map(talkHtml).join("") :
     `<p class="muted">No talks yet. A talk published before monitoring began only shows with the box above ticked.</p>`;
@@ -306,20 +338,30 @@ async function loadCoverage() {
       <td class="${o.status}">${esc(o.status)}</td>
       <td>${esc(when(o.routes.map(r => r.last_success_at).filter(Boolean).sort().pop()))}</td>
       <td>${esc(o.latest_talk ? o.latest_talk.slice(0, 10) : "")}</td>
-      <td class="muted">${esc(o.reason)}</td></tr>`).join("") + `</tbody></table>`;
+      <td class="muted">${esc(o.reason)}${o.unread ? `<br>Not read: ${esc(o.unread)}` : ""}${
+        o.routes.map(r => r.catch_up.status.startsWith("incomplete") ? `<br>Catch-up ${esc(r.catch_up.status)}` : "").join("")}</td></tr>`).join("") +
+    `</tbody></table>`;
 }
 
 async function loadFreshness() {
   const f = await (await fetch("/api/freshness")).json();
-  const o = f.overall;
-  const share = o.share_within_target === null ? "no measured talks yet" :
-    `${(o.share_within_target * 100).toFixed(1)}% within ${f.target_seconds / 60} min (${o.within_target} of ${o.measured})`;
   const p = (s) => s === null ? "–" : (s < 120 ? `${Math.round(s)} s` : `${(s / 60).toFixed(1)} min`);
-  $("freshness").innerHTML = `<b>Freshness, last ${f.window_days} days:</b> ${share}` +
-    ` · p50 ${p(o.p50_seconds)} · p95 ${p(o.p95_seconds)}` +
-    ` · ${o.evidence === "sufficient" ? "" : `<span class="stale">insufficient evidence (fewer than ${f.minimum_evidence} measured)</span> · `}` +
-    `${o.unknown_clock} without an exact publication time · ${o.missed_by_frequent_check} found only by the daily reconciliation` +
-    ` · ${f.offices_without_a_verified_source.length} offices without a verified source`;
+  const pct = (x) => x === null ? "–" : `${(x * 100).toFixed(1)}%`;
+  const resultCls = (r) => r === "meets goal" ? "healthy" : r === "below goal" ? "blocked" : "stale";
+  const row = (name, o) => `<tr><td>${esc(name)}</td><td>${o.measured} of ${o.eligible}</td>
+    <td>${pct(o.share_within_target)}</td><td>${p(o.p50_seconds)} / ${p(o.p95_seconds)}</td>
+    <td class="${resultCls(o.result)}">${esc(o.result)}</td><td>${o.unknown_clock}</td><td>${o.missed_by_frequent_check}</td></tr>`;
+  const o = f.overall;
+  $("freshness").innerHTML = `<b>Freshness, last ${f.window_days} days.</b> Target: readable within ${f.target_seconds / 60} min
+    of the bank's stated publication time for ${f.goal_share * 100}% of measured talks; fewer than ${f.minimum_evidence}
+    measured is insufficient evidence. Overall: <span class="${resultCls(o.result)}">${esc(o.result)}</span>,
+    ${pct(o.share_within_target)} (${o.within_target} of ${o.measured} measured; ${o.eligible} eligible).
+    ${o.unknown_clock} without an exact publication time · ${f.talks_from_unverified_sources} from offices not yet verified ·
+    ${f.incomplete_catch_up.length} routes with an incomplete catch-up.
+    <details><summary>By bank</summary><table><thead><tr><th>Bank</th><th>Measured of eligible</th><th>Within target</th>
+    <th>p50 / p95</th><th>Result</th><th>No exact time</th><th>Missed by the frequent check</th></tr></thead><tbody>` +
+    row("All banks", o) + Object.values(f.by_office).map(b => row(b.bank, b)).join("") +
+    `</tbody></table></details>`;
 }
 
 async function refresh() {

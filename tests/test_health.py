@@ -1,9 +1,12 @@
 """Coverage states and worker liveness.
 
 Intent: the approved plan's coverage view shows each office as quiet,
-healthy, stale, blocked or unverified; a source is overdue after three
-missed check cycles; and the worker's liveness is shown. Readings use the
-Bank of England's recorded speech feed.
+healthy, stale, blocked or unverified; an office counts as verified only once
+a reading showed both a talk by the head and an entry credibly left out; a
+quiet office is judged by the dates the bank gives its talks; a source is
+overdue after three missed check cycles; incomplete catch-up is shown; and
+the worker's liveness is shown. Readings use the Bank of England's, the
+Bundesbank's and the Bank of Canada's recorded listings.
 """
 import os
 import shutil
@@ -27,7 +30,7 @@ class Coverage(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.store = Store(open_store(os.path.join(self.tmp, "cbtalks.sqlite3")))
-        self.registry = Registry([REGISTRY.office(o) for o in ("uk", "ca", "cn", "sa")])
+        self.registry = Registry([REGISTRY.office(o) for o in ("uk", "de", "ca", "cn", "sa")])
         for office, route in self.registry.routes():
             self.store.ensure_route(office, route, NOW)
 
@@ -35,18 +38,20 @@ class Coverage(unittest.TestCase):
         self.store.conn.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def read(self, office_id, when, recorded_items=True):
+    def read(self, office_id, when, entries=slice(None)):
         office = REGISTRY.office(office_id)
         route = office.routes[0]
-        items = []
-        if recorded_items:
-            items = ADAPTERS[route.adapter](Context(office=office, route=route, now=NOW, mode="poll", _get=REC.get))
+        items = ADAPTERS[route.adapter](Context(office=office, route=route, now=NOW, mode="poll", _get=REC.get))[entries]
         self.store.apply_check(office, route, items, mode="poll", started=when, now=when,
                                next_due=when + timedelta(seconds=route.interval_s), etag=None, last_modified=None,
                                tz_date=lambda instant: instant.date())
 
     def status(self, when):
         return {o["office"]: (o["status"], o["reason"]) for o in health(self.store.conn, self.registry, when)["offices"]}
+
+    def catch_up(self, office_id, when):
+        office = next(o for o in health(self.store.conn, self.registry, when)["offices"] if o["office"] == office_id)
+        return office["routes"][0]["catch_up"]["status"]
 
     def test_channel_never_read_is_unverified(self):
         self.assertEqual(self.status(NOW)["uk"][0], "unverified")
@@ -60,9 +65,25 @@ class Coverage(unittest.TestCase):
         self.read("uk", NOW)  # Governor's speech of 2026-12-07 is within 14 days
         self.assertEqual(self.status(NOW + timedelta(minutes=10))["uk"][0], "healthy")
 
-    def test_recent_reading_without_a_head_talk_for_14_days_is_quiet(self):
-        self.read("ca", NOW, recorded_items=False)
-        self.assertEqual(self.status(NOW + timedelta(minutes=10))["ca"][0], "quiet")
+    def test_quiet_follows_the_banks_own_dates_not_when_the_tracker_first_saw_a_talk(self):
+        # The Bundesbank dates speeches by the day given; the President's newest is from 7 December.
+        later = NOW + timedelta(days=1)
+        self.read("de", NOW)
+        self.read("de", later)
+        self.assertEqual(self.status(later + timedelta(minutes=10))["de"],
+                         ("quiet", "no talk by the President since 2026-12-07"))
+
+    def test_channel_showing_no_entry_credibly_left_out_is_unverified(self):
+        self.read("ca", NOW)  # every entry on the Bank of Canada's feed is the Governor's
+        status, reason = self.status(NOW + timedelta(minutes=10))["ca"]
+        self.assertEqual(status, "unverified")
+        self.assertIn("(head only)", reason)
+
+    def test_reading_that_shares_no_entry_with_the_last_shows_incomplete_catch_up(self):
+        self.read("uk", NOW, slice(0, 5))
+        self.assertEqual(self.catch_up("uk", NOW), "first page only")
+        self.read("uk", NOW + timedelta(minutes=5), slice(5, 10))
+        self.assertTrue(self.catch_up("uk", NOW + timedelta(minutes=5)).startswith("incomplete"))
 
     def test_overdue_after_three_missed_cycles(self):
         self.read("uk", NOW)
