@@ -45,7 +45,8 @@ class Item:
     event_date: Optional[date] = None
     formats: tuple[str, ...] = ("text",)  # text | pdf | video | audio; empty while nothing is linked
     # original | version (another language; the source does not say which came
-    # first) | translation | transcript | recording | slides
+    # first) | translation | transcript | summary (the bank's own, of a talk
+    # whose text it also publishes) | recording | slides
     variant: str = "original"
     # Set when the source itself links this entry to another one of the same
     # talk, such as a webcast page naming the speech it carries.

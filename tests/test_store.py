@@ -10,6 +10,7 @@ press feed (Christine Lagarde, President; Luis de Guindos, Vice-President)
 and the Federal Reserve Board's feeds (Kevin M. Warsh, Chair); one reading
 uses Banca d'Italia's recorded main and yearly listings.
 """
+import dataclasses
 import os
 import shutil
 import sqlite3
@@ -168,26 +169,58 @@ class Versions(Readings):
 
 
 class RecordedVersions(Readings):
-    def test_material_of_one_talk_joins_and_the_questions_afterwards_stay_apart(self):
+    def setUp(self):
+        super().setUp()
+        self.office = REGISTRY.office("ca")
+        for route in self.office.routes:
+            self.store.ensure_route(self.office, route, NOW)
+
+    def test_versions_and_summaries_of_one_speech_join_and_its_webcasts_are_not_material(self):
         # The Bank of Canada's English and French feeds on 15 December, recorded
         # from the live sites: the Governor's speech text, its summary and its
         # webcast in each language, then a media availability on its own video.
-        office = REGISTRY.office("ca")
-        for route in office.routes:
-            self.store.ensure_route(office, route, NOW)
-            items = ADAPTERS[route.adapter](Context(office=office, route=route, now=NOW, mode="poll", _get=REC.get))
-            self.read(office, route, items, NOW)
+        for route in self.office.routes:
+            items = ADAPTERS[route.adapter](Context(office=self.office, route=route, now=NOW, mode="poll",
+                                                    _get=REC.get))
+            self.read(self.office, route, items, NOW)
         talks = {}
         for row in self.store.conn.execute("SELECT talk_id, url FROM variants WHERE event_date='2026-12-15'"):
             talks.setdefault(row["talk_id"], set()).add(row["url"].rstrip("/").rsplit("/", 1)[1])
-        self.assertCountEqual(talks.values(), [
+        # Nothing shows that either webcast's stream played.
+        self.assertEqual(list(talks.values()), [
             {"financial-stability-in-the-age-of-ai", "la-stabilite-financiere-a-lere-de-lia",
-             "ai-brings-new-risks-to-financial-stability", "lia-pose-nouveaux-risques-stabilite-financiere",
-             "speech-greater-vancouver-board-of-trade-2026-12-15",
-             "discours-chambre-commerce-grand-vancouver-2026-12-15"},
-            {"media-availability-greater-vancouver-board-trade-2026-12-15",
-             "point-de-presse-chambre-de-commerce-grand-vancouver-2026-12-15"},
+             "ai-brings-new-risks-to-financial-stability", "lia-pose-nouveaux-risques-stabilite-financiere"},
         ])
+        (shown,) = self.store.conn.execute("SELECT title FROM talks WHERE id=?", tuple(talks)).fetchone()
+        self.assertIn(shown, {"Financial stability in the age of AI", "La stabilité financière à l’ère de l’IA"})
+
+    def test_summary_linking_the_speech_later_joins_its_talk_and_keeps_the_first_detection(self):
+        # The summary page as first posted without its link to the full speech,
+        # then as recorded with it.
+        route = self.office.routes[0]
+
+        def unlinked(url, **kwargs):
+            doc = REC.get(url, **kwargs)
+            return dataclasses.replace(doc, body=doc.body.replace(b'class="bocss-notice__anchor"', b""))
+
+        def entries(get):
+            ctx = Context(office=self.office, route=route, now=NOW, mode="poll", _get=get)
+            found = {i.url.rstrip("/").rsplit("/", 1)[1]: i for i in ADAPTERS[route.adapter](ctx)}
+            return found["ai-brings-new-risks-to-financial-stability"], found["financial-stability-in-the-age-of-ai"]
+
+        summary, text = entries(REC.get)
+        early_summary, _ = entries(unlinked)
+        self.read(self.office, route, [], NOW)
+        self.read(self.office, route, [early_summary], NOW + timedelta(minutes=5))
+        self.read(self.office, route, [early_summary, text], NOW + timedelta(minutes=10))
+        self.assertEqual(len(self.talks()), 2)
+        self.read(self.office, route, [summary, text], NOW + timedelta(minutes=15))
+        (talk,) = self.talks()
+        self.assertEqual((talk["first_seen_at"], talk["title"]), (iso(NOW + timedelta(minutes=5)), text.title))
+        rows = self.store.conn.execute("SELECT talk_id, variant FROM variants").fetchall()
+        self.assertCountEqual([tuple(r) for r in rows], [(talk["id"], "summary"), (talk["id"], "version")])
+        refs = self.store.conn.execute("SELECT DISTINCT talk_id FROM talk_refs").fetchall()
+        self.assertEqual([r[0] for r in refs], [talk["id"]])
 
 
 class CatchUp(Readings):

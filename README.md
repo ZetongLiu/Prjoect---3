@@ -25,7 +25,7 @@ only), and two are not read.
 | United States | Federal Reserve Board | speeches and testimony feed (Board members only) | verified | exact, to the minute |
 | United Kingdom | Bank of England | speeches feed | verified | exact, to the minute |
 | Euro area | European Central Bank | press feed | verified | exact, to the minute |
-| Canada | Bank of Canada | speeches feeds in English and French | head only | speech texts exact, to the second; webcasts date only |
+| Canada | Bank of Canada | speeches feeds in English and French | head only | date only: the feed labels Eastern clock times as UTC; webcasts are not listed |
 | Germany | Deutsche Bundesbank | speeches page | verified | none: day of the speech only |
 | France | Banque de France | Governor's interventions page | verified | date only |
 | Italy | Banca d'Italia | Governor's speeches index | head only | none: day of the speech only |
@@ -45,9 +45,8 @@ only), and two are not read.
 
 Only talks whose channel states an exact publication time with a known zone
 can be measured against the freshness target: today those of the Federal
-Reserve, the Bank of England, the ECB, the Bank of Canada (speech texts, while
-the times the feed writes in words confirm its clock), Banco Central do Brasil
-and the Bank of Russia. The rest are listed with the date the bank gave and
+Reserve, the Bank of England, the ECB, Banco Central do Brasil and the Bank of
+Russia. The rest are listed with the date the bank gave and
 counted separately (see Freshness). The time a talk began or a webcast was
 announced for is never used as a publication time.
 
@@ -187,10 +186,14 @@ notices, scheduled events without material and former heads outside their
 term are excluded. A joint event is credited to the head and keeps the other
 speakers. When a name the registry does not know appears with the head's
 title, or a page names no speaker, the entry is withheld rather than
-guessed. Translations, transcripts, slides and recordings join the talk they
-belong to and do not count as new talks; the bank's original is shown once it
-appears, without moving the moment the talk was first seen. A webcast is
-listed only once its page carries a player. When a bank corrects an entry,
+guessed. Translations, transcripts, summaries, slides and recordings join
+the talk they belong to and do not count as new talks. The version a bank
+marks as its original is shown once it appears, and a bank's summary only
+while nothing else of the talk is live; neither moves the moment the talk was
+first seen. When a later page links two talks already stored, they become one
+that keeps the earlier first detection. A scheduled stream is not material:
+the Bank of Canada's webcast pages and feed never say whether a stream has
+played, so its webcasts are not listed. When a bank corrects an entry,
 the shown talk follows; an entry corrected to someone other than the head is
 withdrawn.
 

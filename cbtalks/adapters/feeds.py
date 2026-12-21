@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from urllib.parse import urlsplit
 
 from .. import timeparse
 from ..models import Item
-from ..textutil import absolute, canonical_url, clean, fold
-from .base import DETAIL_RECHECK, Context, ShapeError, detail, need, xml_root
+from ..textutil import absolute, canonical_url, clean
+from .base import Context, detail, need, xml_root
 
 RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
 RSS1 = "{http://purl.org/rss/1.0/}"
@@ -146,10 +146,9 @@ def ecb(ctx: Context) -> list[Item]:
                 credit=", ".join(names),
                 published=timeparse.rfc822(node.findtext("pubDate") or "", ctx.route.tz, "RSS pubDate"),
                 formats=("audio",) if "/podcast/" in path else ("pdf",) if path.endswith(".pdf") else ("text",),
-                # English is the ECB's working language; the feed does not say
-                # whether another language's page is the original or a
-                # translation, so it is only another version.
-                variant="original" if not lang or lang.group(1) == "en" else "version",
+                # The feed does not say which language a talk was given in,
+                # English included, so every language's page is a version.
+                variant="version",
                 talk_ref=m.group(1) if m else None,
                 extra={"speakers": [(n, "") for n in names] or [("", "")]},
             ))
@@ -162,140 +161,107 @@ _BOC_ROLE = re.compile(
     r"|premi[eè]re? sous-gouverneure?|sous-gouverneure?|gouverneure?)\s+"
     r"([A-Z][\w.'\u2019-]+(?:\s+[A-Z][\w.'\u2019-]+){1,3})"
 )
-# The time a webcast or speech is announced for, as the description writes it
-# in English, "(14:35 (ET)", or in French, "(vers 14 h 35, heure de l’Est)".
-_BOC_ET = re.compile(r"\((\d{1,2}):(\d{2}) \(ET\)|\(vers (\d{1,2}) h (\d{2}), heure de l[’']Est\)")
 _BOC_KINDS = {"speech": "speech", "discours": "speech", "press conference": "press-conference",
               "conférence de presse": "press-conference", "media availability": "press-conference",
               "point de presse": "press-conference", "remarks": "remarks", "remarques": "remarks"}
 _BOC_ALTERNATE = re.compile(r"<link\b(?=[^>]*\brel=\"alternate\")(?=[^>]*\bhreflang=\"([A-Za-z-]+)\")"
                             r"(?=[^>]*\bhref=\"([^\"]+)\")[^>]*>")
-_BOC_PLAYER = re.compile(r"<iframe\b[^>]*\bsrc=\"https://www\.youtube(?:-nocookie)?\.com/embed/([A-Za-z0-9_-]{6,})")
-# A webcast's player usually appears when its stream starts; until a day after
-# the announced start, its page is read at every reading that finds none.
-_BOC_PLAYER_WATCH = timedelta(hours=24)
+_BOC_TYPE = re.compile(r'<div class="post-type">(.*?)</div>', re.S)
+# A speech summary's notice that links the speech it summarises.
+_BOC_FULL = re.compile(r'<a href="([^"]+)" class="bocss-notice__anchor">.*?'
+                       r'(?:Read the full speech|Lisez le discours complet)', re.S)
+_BOC_SUMMARY_TYPES = ("speech summary", "sommaire du discours")
 
 
 def _boc_wall(value: str) -> datetime:
     """dc:date with its offset removed.
 
     The Bank of Canada stamps entries with Eastern wall-clock time but labels
-    them +00:00: an entry announced for "14:35 (ET)" carries 14:35:23+00:00.
+    them +00:00: a webcast announced for "14:35 (ET)" carries 14:35:23+00:00.
     """
     parsed = datetime.fromisoformat(value.strip())
     return parsed.replace(tzinfo=None)
 
 
 def _boc_page(page: str) -> dict:
-    """The language versions a page links, and the video id of its player if it has one."""
+    """What a text page says of itself: its type, its other-language versions
+    and, for a summary, the full speech it links."""
     alternates = tuple(sorted({(lang.lower(), href) for lang, href in _BOC_ALTERNATE.findall(page)
                                if lang.lower() != "x-default"}))
-    player = _BOC_PLAYER.search(page)
-    return {"alternates": alternates, "player": player.group(1) if player else ""}
+    kind = _BOC_TYPE.search(page)
+    full = _BOC_FULL.search(page)
+    return {"alternates": alternates, "type": clean(kind.group(1)).lower() if kind else "",
+            "full": full.group(1) if full else ""}
 
 
 def boc(ctx: Context) -> list[Item]:
     """Bank of Canada speeches feed in RSS-CB 1.2, in English or French.
 
-    cb:speech entries are texts with a cb:person credit. cb:news entries are
-    webcast pages ("Speech: ...", "Discours : ...") whose description starts
-    with the title of the speech they carry, which links them to that text on
-    the same day. Each page names its other-language version (hreflang), which
-    links the English and French versions of one talk, and pages that embed
-    the same video player belong to one talk. A webcast counts as material
-    only once its page carries a player.
+    cb:speech entries are texts with a cb:person credit; each page says
+    whether it is the speech or a summary of it, names its version in the
+    other official language (hreflang) and, for a summary, links the full
+    speech, which joins them as one talk. The bank publishes both languages
+    and says neither is the original.
+
+    cb:news entries are webcast pages. A page embeds its video player before
+    the stream starts as well as after it ends (a summary posted ahead of the
+    speech embeds the same video), and neither the page nor the feed says
+    whether the stream has played, so a webcast is never counted as material.
+
+    dc:date carries Eastern wall time behind a +00:00 label, which only a
+    webcast's announced time in words shows; a text entry gives no time in
+    words, so its publication is kept to the date.
     """
     out = []
-    raw = []
+    language = ctx.route.language
     for url in ctx.listing_urls():
         root = xml_root(ctx.get(url))
         nodes = root.findall(f"{RSS1}item")
         need(root.tag == f"{RDF}RDF" and nodes, f"{url}: expected an RSS-CB feed with items")
-        raw.extend(nodes)
-
-    # The zone correction holds only while the times written in words confirm
-    # it and none contradicts it.
-    agree = disagree = 0
-    for node in raw:
-        m = _BOC_ET.search(node.findtext(f"{RSS1}description") or "")
-        stamp = node.findtext(f"{DC}date") or ""
-        if m and stamp:
+        for node in nodes:
+            link = (node.findtext(f"{RSS1}link") or node.get(f"{RDF}about") or "").strip()
+            title = clean(node.findtext(f"{RSS1}title") or "")
+            description = clean(node.findtext(f"{RSS1}description") or "")
+            stamp = (node.findtext(f"{DC}date") or "").strip()
+            need(bool(link and title and stamp), "Bank of Canada item without link, title or date")
             wall = _boc_wall(stamp)
-            hour, minute = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
-            if (wall.hour, wall.minute) == (int(hour), int(minute)):
-                agree += 1
-            else:
-                disagree += 1
-    zone_trusted = agree > 0 and disagree == 0
+            occurrence = node.findtext(f".//{CB}occurrenceDate")
+            event = date.fromisoformat(occurrence) if occurrence else wall.date()
+            speech = node.find(f"{CB}speech")
+            own = canonical_url(link)
 
-    language = ctx.route.language
-    for node in raw:
-        link = (node.findtext(f"{RSS1}link") or node.get(f"{RDF}about") or "").strip()
-        title = clean(node.findtext(f"{RSS1}title") or "")
-        description = clean(node.findtext(f"{RSS1}description") or "")
-        stamp = (node.findtext(f"{DC}date") or "").strip()
-        need(bool(link and title and stamp), "Bank of Canada item without link, title or date")
-        wall = _boc_wall(stamp)
-        occurrence = node.findtext(f".//{CB}occurrenceDate")
-        event = date.fromisoformat(occurrence) if occurrence else wall.date()
-        speech = node.find(f"{CB}speech")
-        own = canonical_url(link)
+            if speech is not None:
+                page = detail(ctx, link, _boc_page)
+                refs = [canonical_url(h) for _, h in (page["alternates"] if page else ())]
+                if page and page["full"]:
+                    refs.append(canonical_url(absolute(link, page["full"])))
+                summary = bool(page and page["type"] in _BOC_SUMMARY_TYPES)
+                people = [clean(p.text or "") for p in speech.iter(f"{CB}nameAsWritten")]
+                roles = {name: role for role, name in _BOC_ROLE.findall(description)}
+                speakers = [(p, roles.get(p, "")) for p in people if p]
+                out.append(Item(
+                    route_id=ctx.route.id, key=own, url=link, title=title, language=language,
+                    kind="speech", credit=", ".join(p for p, _ in speakers),
+                    published=timeparse.from_date(
+                        wall.date(), "dc:date: Eastern wall time behind a +00:00 label, unconfirmed for this entry"),
+                    event_date=event, formats=("text",), variant="summary" if summary else "version",
+                    refs=tuple(r for r in dict.fromkeys(refs) if r != own),
+                    extra={"speakers": speakers or [("", "")], "description": description,
+                           "pending": "" if page else "its page, which says what it is and links its versions, "
+                                                      "is not read yet"},
+                ))
+                continue
 
-        def versions(page: dict | None) -> tuple[str, ...]:
-            alts = page["alternates"] if page else ()
-            found = [c for c in (canonical_url(h) for _, h in alts) if c != own]
-            if page and page["player"]:
-                # Pages that play the same recording are material of one
-                # talk: a speech summary carries the speech's webcast.
-                found.append(f"https://www.youtube.com/watch?v={page['player']}")
-            return tuple(found)
-
-        if speech is not None:
-            if zone_trusted:
-                published = timeparse.from_wall_time(
-                    wall, ctx.route.tz, f"dc:date read as Eastern wall time ({agree} entries confirm it in words)")
-            else:
-                published = timeparse.from_date(
-                    wall.date(), "dc:date zone not confirmed by the times in words; date only")
-            page = detail(ctx, link, _boc_page)
-            people = [clean(p.text or "") for p in speech.iter(f"{CB}nameAsWritten")]
-            roles = {name: role for role, name in _BOC_ROLE.findall(description)}
-            speakers = [(p, roles.get(p, "")) for p in people if p]
+            lead = re.split(r"\s*:", title, maxsplit=1)[0].strip().lower()
+            pairs = _BOC_ROLE.findall(description)
+            starts = timeparse.from_wall_time(wall, ctx.route.tz, "announced start").at
             out.append(Item(
                 route_id=ctx.route.id, key=own, url=link, title=title, language=language,
-                kind="speech", credit=", ".join(p for p, _ in speakers), published=published,
-                event_date=event, formats=("text",), variant="original" if language == "en" else "version",
-                talk_ref=f"boc:{fold(title)}|{event.isoformat()}", refs=versions(page),
-                extra={"speakers": speakers or [("", "")], "description": description,
-                       "pending": "" if page else "its page, which names the other-language version, is not read yet"},
+                kind=_BOC_KINDS.get(lead, "other"), credit=", ".join(f"{r} {n}" for r, n in pairs),
+                published=timeparse.from_date(event, "the feed gives only the announced start of the webcast"),
+                event_date=event, formats=("video",), variant="recording", upcoming=True,
+                extra={"speakers": [(n, r) for r, n in pairs] or [("", "")], "description": description,
+                       "no_material": "" if starts is None or starts > ctx.now else
+                       "webcast: no page or feed shows whether its stream has played"},
             ))
-            continue
-
-        # A webcast page, announced for a time that is not a publication time.
-        lead = re.split(r"\s*:", title, maxsplit=1)[0].strip().lower()
-        kind = _BOC_KINDS.get(lead, "other")
-        carried, _, rest = description.partition(" \u2014 ")
-        pairs = _BOC_ROLE.findall(description)
-        starts = timeparse.from_wall_time(wall, ctx.route.tz, "announced start").at
-        pending = ""
-        page = None
-        upcoming = bool(starts and starts > ctx.now)
-        if not upcoming:
-            watching = starts is not None and ctx.now - starts < _BOC_PLAYER_WATCH
-            page = detail(ctx, link, _boc_page, settled=lambda v: bool(v["player"]),
-                          recheck=timedelta(0) if watching else DETAIL_RECHECK)
-            if page is None:
-                pending = "webcast page not read yet"
-            elif not page["player"]:
-                pending = "webcast page has no player yet"
-        out.append(Item(
-            route_id=ctx.route.id, key=own, url=link, title=title, language=language,
-            kind=kind, credit=", ".join(f"{r} {n}" for r, n in pairs),
-            published=timeparse.from_date(event, "the feed gives only the announced start of the webcast"),
-            event_date=event, formats=("video",), variant="recording",
-            talk_ref=f"boc:{fold(carried)}|{event.isoformat()}" if rest and kind == "speech" else None,
-            refs=versions(page), upcoming=upcoming,
-            extra={"speakers": [(n, r) for r, n in pairs] or [("", "")], "description": description,
-                   "pending": pending},
-        ))
     return out

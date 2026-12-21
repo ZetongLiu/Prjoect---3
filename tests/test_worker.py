@@ -2,9 +2,12 @@
 
 Intent: the approved plan polls every source on its own schedule so one slow
 or failing bank never holds up the others, backs off politely after failures
-and honours Retry-After, and keeps checking entries still waiting for
-material. Readings are the Bank of England's and the ECB's recorded feeds.
+and honours Retry-After, keeps checking entries still waiting for material,
+and reads the pages behind settled entries again for corrections. Readings
+are the Bank of England's and the ECB's recorded feeds and BCRA's recorded
+news listing.
 """
+import dataclasses
 import os
 import shutil
 import sqlite3
@@ -14,6 +17,7 @@ import unittest
 from datetime import timedelta
 
 from cbtalks.clock import FakeClock
+from cbtalks.fetch import FetchError
 from cbtalks.registry import REGISTRY
 from cbtalks.registry_types import Registry
 from cbtalks.store import Store, iso, open_store
@@ -94,6 +98,47 @@ class Schedule(unittest.TestCase):
         worker.run_once()
         etags = [etag for url, etag in self.calls if url == "https://www.bankofengland.co.uk/rss/speeches"]
         self.assertEqual(etags, [None, '"v1"'])
+
+
+class DetailRecheck(unittest.TestCase):
+    """BCRA's recorded news listing: its press conference page settles the
+    entry, so only a full reading of the listing reads that page again."""
+
+    LISTING = "https://www.bcra.gob.ar/noticias/"
+    PAGE = "https://www.bcra.gob.ar/noticias/conferencia-prensa-ipom-tercer-trimestre-2026/"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.store = Store(open_store(os.path.join(self.tmp, "cbtalks.sqlite3")))
+        self.clock = FakeClock(NOW)
+        self.calls = []
+        self.worker = Worker(Registry([REGISTRY.office("ar")]), self.store, self.get, self.clock, parallel=1)
+
+    def tearDown(self):
+        self.store.conn.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def get(self, url, etag=None, last_modified=None, allow=None):
+        """The listing never changes: asked with its tag, it answers 304."""
+        self.calls.append(url)
+        if url == self.LISTING and etag == '"v1"':
+            raise FetchError("not-modified", "304 Not Modified", status=304)
+        doc = REC.get(url, allow=allow)
+        return dataclasses.replace(doc, headers={**doc.headers, "etag": '"v1"'}) if url == self.LISTING else doc
+
+    def reading_at(self, when):
+        self.clock.set(when)
+        self.store.conn.execute("UPDATE route_state SET next_due_at=? WHERE route_id='ar-bcra-news'", (iso(when),))
+        self.calls.clear()
+        self.worker.run_once()
+        return list(self.calls)
+
+    def test_an_unchanged_listing_is_read_in_full_once_a_day_and_reads_settled_pages_again(self):
+        self.assertIn(self.PAGE, self.reading_at(NOW))
+        self.assertEqual(self.reading_at(NOW + timedelta(minutes=5)), [self.LISTING])
+        self.assertEqual(self.reading_at(NOW + timedelta(hours=23, minutes=55)), [self.LISTING])
+        self.assertEqual(self.store.route_state("ar-bcra-news")["open_items"], 0)
+        self.assertIn(self.PAGE, self.reading_at(NOW + timedelta(hours=24)))
 
 
 class Readability(unittest.TestCase):

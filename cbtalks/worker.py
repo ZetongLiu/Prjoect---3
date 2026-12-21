@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from typing import Callable, Optional
 
 from .adapters import ADAPTERS, Context, ShapeError
+from .adapters.base import DETAIL_KEEP
 from .fetch import FetchError
 from .registry_types import Office, Registry, Route
 from .store import Store, parse_iso
@@ -136,9 +137,12 @@ class Worker:
     def _job(self, office: Office, route: Route, mode: str, now: datetime) -> tuple:
         state = self.store.route_state(route.id)
         # A listing whose entries can change without the page changing (a
-        # webcast about to start, a detail page not read yet, a credit the
-        # registry may learn) is read in full, never as "not modified".
-        conditional = mode == "poll" and state is not None and not state["open_items"]
+        # detail page not read yet, a credit the registry may learn) is read in
+        # full, never as "not modified"; so is one this process has not read in
+        # full for a day, which reads its settled detail pages again.
+        listed = self.caches.get(route.id, {}).get("listing_read_at")
+        conditional = (mode == "poll" and state is not None and not state["open_items"]
+                       and listed is not None and now - listed < DETAIL_KEEP)
         etag = state["etag"] if conditional else None
         last_modified = state["last_modified"] if conditional else None
         return office, route, mode, now, etag, last_modified

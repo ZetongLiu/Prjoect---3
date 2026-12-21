@@ -427,23 +427,33 @@ _CN_LEAD_NAME = re.compile(r"^([\u4e00-\u9fff]{2,3}?)(?=在|出席|接受|：|:|
 # ---------------------------------------------------------------- Banco Central de la República Argentina
 _AR_MONTHS = {m: i for i, m in enumerate(
     "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split(), 1)}
-# Words for remarks or a recording of them. Other Presidencia news ("mensaje",
-# a report's release) is a talk only when its page carries a recording.
+# Words for remarks or a recording of them in a Presidencia entry's title.
 _AR_TALK = re.compile(r"(conferencia|discurso|palabras|exposici[oó]n|entrevista|presentaci[oó]n)", re.I)
-_AR_RECORDING = re.compile(r"youtube\.com/(?:embed|watch)|youtu\.be/|<video|\.mp4")
-_AR_WHO = re.compile(r"(?:presidente|gobernador)(?: del (?:BCRA|Banco Central[^,]*))?,?\s+"
+# Material on the page itself: an embedded player, or the head's words under
+# a heading such as "Palabras iniciales del presidente". A link to the bank's
+# video channel or a report of the event is neither.
+_AR_RECORDING = re.compile(r"<iframe\b[^>]*\bsrc=\"https://www\.youtube(?:-nocookie)?\.com/embed/|<video\b|\.mp4\b")
+_AR_REMARKS = re.compile(r"<h[1-6][^>]*>\s*(?:palabras|discurso|exposici[oó]n|mensaje)\b[^<]*\bdel presidente\b"
+                         r"[^<]*</h[1-6]>", re.I)
+# The credit for taking part: "La conferencia estuvo a cargo del presidente
+# del BCRA, Santiago Bausili". A name next to "presidente" elsewhere on the
+# page, such as the President of the Republic closing an event, is no credit.
+_AR_WHO = re.compile(r"(?i:a cargo del|encabezad[ao] por el|palabras(?: \w+)? del|discurso del|expuso el) "
+                     r"(?:presidente|gobernador)(?: del (?:BCRA|Banco Central[^,]*))?,?\s+"
                      r"([A-ZÁÉÍÓÚ][a-záéíóú]+ [A-ZÁÉÍÓÚ][a-záéíóú]+)")
 
 
 def _ar_page(page: str) -> dict:
-    """The president a news page credits, and whether it carries a recording."""
+    """Who the news page credits with taking part, and the material it carries."""
     who = _AR_WHO.search(clean(page))
-    return {"speaker": who.group(1) if who else "", "recording": bool(_AR_RECORDING.search(page))}
+    return {"speaker": who.group(1) if who else "", "recording": bool(_AR_RECORDING.search(page)),
+            "remarks": bool(_AR_REMARKS.search(page))}
 
 
 def bcra(ctx: Context) -> list[Item]:
-    """BCRA news. Entries filed under Presidencia are read to find the credit
-    and any recording; everything else is news."""
+    """BCRA news. Entries filed under Presidencia are read for a credit and for
+    material - the head's remarks or a recording; everything else, and a
+    Presidencia page carrying neither, is news."""
     out = []
     for url in ctx.listing_urls():
         page = ctx.get(url).text()
@@ -464,16 +474,17 @@ def bcra(ctx: Context) -> list[Item]:
             formats: tuple[str, ...] = ("text",)
             undecided = ""
             if presidency:
-                found = detail(ctx, link, _ar_page, settled=lambda v: bool(v["speaker"]))
-                talk = bool(_AR_TALK.search(title)) or bool(found and found["recording"])
-                if talk:
+                found = detail(ctx, link, _ar_page,
+                               settled=lambda v: bool(v["speaker"] and (v["remarks"] or v["recording"])))
+                if found is None:
+                    if _AR_TALK.search(title):
+                        kind = "press-conference" if "conferencia" in title.lower() else "speech"
+                        undecided = "speaker and material not in the listing and the news page is not read yet"
+                elif found["remarks"] or found["recording"]:
                     kind = "press-conference" if "conferencia" in title.lower() else "speech"
-                    if found is None:
-                        undecided = "speaker not in the listing and the news page is not read yet"
-                    else:
-                        if found["speaker"]:
-                            speakers = [(found["speaker"], "presidente")]
-                        formats = ("text", "video") if found["recording"] else ("text",)
+                    if found["speaker"]:
+                        speakers = [(found["speaker"], "presidente")]
+                    formats = (("text",) if found["remarks"] else ()) + (("video",) if found["recording"] else ())
             out.append(Item(
                 route_id=ctx.route.id, key=canonical_url(link), url=link, title=title, language="es",
                 kind=kind, credit=", ".join(n for n, _ in speakers if n),

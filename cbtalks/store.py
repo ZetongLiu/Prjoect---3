@@ -326,13 +326,14 @@ class Store:
         """Show the talk through its preferred live version, and count the change.
 
         The version the bank marks as the original is preferred, then the one
-        seen first. First detection and the publication clock stay with the
+        seen first; the bank's summary of a talk is shown only while nothing
+        else of it is live. First detection and the publication clock stay with the
         material that created the talk; a talk with no live version left is
         withdrawn.
         """
         live = self.conn.execute(
             """SELECT * FROM variants WHERE talk_id=? AND withdrawn_at IS NULL
-               ORDER BY variant='original' DESC, first_seen_at, id""",
+               ORDER BY variant='original' DESC, variant='summary', first_seen_at, id""",
             (talk_id,),
         ).fetchall()
         if not live:

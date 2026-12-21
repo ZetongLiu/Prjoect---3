@@ -3,8 +3,7 @@
 The replay drives the real worker, store and reader through a day of
 scripted events, built from pages the banks really published (recorded in
 tests/fixtures/sources); only the times at which entries appear, their
-stated times, one corrected title and one webcast page's player are set by
-the script:
+stated times and one corrected title are set by the script:
 
   +0 min   every listing is read once                             -> a baseline: nothing shown as new;
                                                                      the Fed's deeper listings get their own baseline
@@ -15,12 +14,11 @@ the script:
   +40 min  Bundesbank: a President's speech, listed by date only  -> no exact clock; listing bracket only
   +45 min  Bank of Canada: a webcast of a Governor's speech is announced for +60 -> not shown yet
   +55 min  Bank of England corrects the first speech's title      -> the shown talk follows; first detection kept
-  +60 min  Bank of Canada: the stream's start time passes, its page has no player yet -> still not shown
-  +65 min  Bank of Canada: the page carries the player            -> shown as the talk, recording only
-  +75 min  Bank of Canada: the speech text is published           -> joins the talk and is shown as its original
-  +77 min  Bank of Canada: the speech summary, on the same video  -> joins the same talk
-  +80 min  Bank of Canada: the French text, summary and webcast   -> versions of the same talk
-  +85 min  Bank of Canada: the media availability after the speech, in both languages -> a talk of its own
+  +60 min  Bank of Canada: the stream's start time passes         -> still not shown: nothing says it played
+  +75 min  Bank of Canada: the speech text is published           -> shown as a new talk
+  +77 min  Bank of Canada: the speech summary, linking that text  -> joins the same talk; the text stays shown
+  +80 min  Bank of Canada: the French text, summary and webcast   -> the texts join as versions; no webcast shown
+  +85 min  Bank of Canada: the media availability after the speech, in both languages -> not shown: a webcast only
   +90 min  the worker restarts on the same database               -> no duplicate talks
   +100 min Federal Reserve: a Chair's speech on the speeches feed only -> found by the next daily catch-up, a miss
 
@@ -73,7 +71,6 @@ ECB_TALK = "ecb.is261217~6ec8abb070"
 FED_TALK = "warsh20261116a"
 BUBA_TALK = "aktuelle-wirtschafts-und-finanzthemen-1017890"
 BOC_WEBCAST = "speech-greater-vancouver-board-of-trade-2026-12-15"
-BOC_WEBCAST_PAGE = f"https://www.bankofcanada.ca/multimedia/{BOC_WEBCAST}/"
 BOC_TEXT = "/2026/12/financial-stability-in-the-age-of-ai/"
 BOC_SUMMARY = "/2026/12/ai-brings-new-risks-to-financial-stability/"
 BOC_AVAILABILITY = "media-availability-greater-vancouver-board-trade-2026-12-15"
@@ -120,11 +117,6 @@ def _boc_dated(block: str, when: datetime) -> str:
                    f"(vers {wall.hour} h {wall.minute:02d}, heure de l’Est)", block)
     return re.sub(r"<cb:occurrenceDate>.*?</cb:occurrenceDate>",
                   f"<cb:occurrenceDate>{wall:%Y-%m-%d}</cb:occurrenceDate>", block)
-
-
-def _without_player(page: str) -> str:
-    """A webcast page as it stands before its stream starts: no embedded player."""
-    return re.sub(r"<iframe\b[^>]*youtube[^>]*>.*?</iframe>", "", page, flags=re.S)
 
 
 RSS_ITEM = r"<item>.*?</item>\s*"
@@ -214,8 +206,7 @@ class Scenario:
         if url in (BOC, BOC_FR):
             return [listing for start, listing in (self.boc if url == BOC else self.boc_fr) if minutes >= start][-1]
         if url in self.recorded.manifest:
-            page = self.recorded.body(url).decode("utf-8")
-            return _without_player(page) if url == BOC_WEBCAST_PAGE and minutes < 65 else page
+            return self.recorded.body(url).decode("utf-8")
         raise FetchError("network", f"not part of the replay: {url}")
 
     def get(self, url: str, etag: Optional[str] = None, last_modified: Optional[str] = None,
@@ -331,16 +322,9 @@ class Replay:
                     f"during the Bank of England outage it alone turns stale: {status}")
         self.expect(self.talk(BOC_WEBCAST) is None, "announced webcast not shown before its stream starts")
 
-        self.advance_to(64)
-        self.expect(self.talk(BOC_WEBCAST) is None,
-                    "webcast not shown after its announced start while its page has no player")
-
         self.advance_to(70)
-        webcast = self.talk(BOC_WEBCAST)
-        self.expect(webcast is not None and webcast["formats"] == ["video"] and webcast["revision"] == 1
-                    and 0 <= self._lag(webcast, 65) <= 300,
-                    "webcast shown at the first reading after its page carried the player, as a recording-only talk")
-        webcast_seen = webcast["first_seen_at"] if webcast else None
+        self.expect(self.talk(BOC_WEBCAST) is None,
+                    "webcast not shown after its announced start: nothing says its stream played")
         corrected = self.talk(BOE_FIRST)
         self.expect(corrected is not None and corrected["title"].startswith(BOE_CORRECTED)
                     and corrected["revision"] == 2 and corrected["first_seen_at"] == first_seen,
@@ -355,25 +339,25 @@ class Replay:
                     "Bundesbank speech shown with its date only and no invented time")
 
         self.advance_to(79)
-        talk = self.talk(BOC_WEBCAST)
-        self.expect(talk is not None and BOC_TEXT in talk["url"] and talk["formats"] == ["text", "video"]
-                    and talk["first_seen_at"] == webcast_seen,
-                    "speech text joined the webcast's talk and is shown as its original; first detection unchanged")
+        talk = self.talk(BOC_TEXT)
+        self.expect(talk is not None and not talk["historical"] and BOC_TEXT in talk["url"]
+                    and talk["formats"] == ["text"] and 0 <= self._lag(talk, 75) <= 300,
+                    "speech text shown as a new talk at the first reading after it appeared")
+        text_seen = talk["first_seen_at"] if talk else None
 
         self.advance_to(90)
-        talk = self.talk(BOC_WEBCAST)
-        self.expect(talk is not None and any(BOC_SUMMARY in v["url"] for v in talk["variants"]),
-                    "speech summary on the same video joined the same talk")
+        talk = self.talk(BOC_TEXT)
+        self.expect(talk is not None and any(BOC_SUMMARY in v["url"] for v in talk["variants"])
+                    and BOC_TEXT in talk["url"] and talk["first_seen_at"] == text_seen,
+                    "speech summary, linking the text, joined the same talk; the text stays shown")
         french = {v["url"].split(".ca", 1)[1] for v in talk["variants"] if v["language"] == "fr"} if talk else set()
-        self.expect(french == {BOC_FR_TEXT, BOC_FR_SUMMARY, f"/multimedia/{BOC_FR_WEBCAST}/"}
-                    and talk["first_seen_at"] == webcast_seen,
-                    "French text, summary and webcast joined the same talk as versions")
-        availability = self.talk(BOC_AVAILABILITY)
-        self.expect(availability is not None and availability["id"] != talk["id"]
-                    and any(BOC_FR_AVAILABILITY in v["url"] for v in availability["variants"]),
-                    "media availability after the speech shown as a talk of its own, with its French version")
+        self.expect(french == {BOC_FR_TEXT, BOC_FR_SUMMARY} and self.talk(BOC_WEBCAST) is None
+                    and self.talk(BOC_FR_WEBCAST) is None,
+                    "French text and summary joined the same talk as versions; neither webcast shown")
+        self.expect(self.talk(BOC_AVAILABILITY) is None and self.talk(BOC_FR_AVAILABILITY) is None,
+                    "media availability after the speech, a webcast only, not shown in either language")
         shown = self.api("/api/talks?bank=ca")["talks"]
-        self.expect(len(shown) == 2, f"Bank of Canada shows 2 new talks, not one per page: {len(shown)}")
+        self.expect(len(shown) == 1, f"Bank of Canada shows 1 new talk, not one per page: {len(shown)}")
 
         before = len(self.all_talks())
         self.log(f"  {self.clock.now():%H:%M} restarting the worker on the same database")
@@ -382,8 +366,8 @@ class Replay:
         self.advance_to(110)
         after = self.all_talks()
         self.expect(len(after) == before, f"after the restart: {len(after)} talks, {before} before")
-        talk = self.talk(BOC_WEBCAST)
-        self.expect(talk is not None and talk["first_seen_at"] == webcast_seen,
+        talk = self.talk(BOC_TEXT)
+        self.expect(talk is not None and talk["first_seen_at"] == text_seen,
                     "first detection unchanged by the restart and the later versions")
         self.expect(self.talk(FED_TALK) is None, "Federal Reserve speech not yet seen by the frequent check")
 
@@ -405,8 +389,8 @@ class Replay:
             "p50_seconds", "p95_seconds", "unknown_clock", "evidence")}))
         self.expect(overall["measured"] == 4 and overall["within_target"] == 2 and overall["late"] == 2,
                     "4 talks measured: 2 within target, the outage catch-up and the catch-up miss count as failures")
-        self.expect(overall["missed_by_frequent_check"] == 1 and overall["unknown_clock"] == 3,
-                    "1 catch-up miss and 3 talks without an exact clock (Bundesbank, both Bank of Canada) reported")
+        self.expect(overall["missed_by_frequent_check"] == 1 and overall["unknown_clock"] == 2,
+                    "1 catch-up miss and 2 talks without an exact clock (Bundesbank, Bank of Canada) reported")
         self.expect(overall["evidence"] == "insufficient", "fewer than 20 measured talks marked insufficient evidence")
         health = self.api("/api/coverage")
         self.expect(health["worker"]["alive"] and health["ok"], "worker alive and no stale office at the end")

@@ -2,8 +2,9 @@
 
 Intent: the approved plan's controlled-clock replay - polling, store and
 reader together, with an outage, a restart, a corrected title, a webcast
-that waits for its player, English and French versions of one talk beside a
-separate talk the same day, and a talk only the daily catch-up finds. The
+that is never shown as material, English and French texts and summaries of
+one talk, a webcast-only media availability the same day, and a talk only
+the daily catch-up finds. The
 replay states and checks each expectation itself (see cbtalks/replay.py);
 this test runs it.
 """

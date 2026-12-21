@@ -18,7 +18,9 @@ class ShapeError(Exception):
 # listing spreads its detail reads over several cycles.
 DETAILS_PER_READING = 6
 # How long a detail page's answer is kept: one that settled the entry for a
-# day, one that left it open (no speaker yet, no player yet) until the recheck.
+# day, one that left it open (no speaker yet, no material yet) until the
+# recheck. The worker reads a listing in full at least once a day, even when
+# it has not changed, so a settled page is read again for corrections.
 DETAIL_KEEP = timedelta(hours=24)
 DETAIL_RECHECK = timedelta(minutes=30)
 
@@ -66,6 +68,7 @@ class Context:
             doc = self._get(url, allow=allow)
         if url == self.main_url:
             self.main_headers = doc.headers
+            self.route_cache["listing_read_at"] = self.now
         return doc
 
 

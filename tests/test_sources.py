@@ -69,47 +69,53 @@ class Channels(unittest.TestCase):
     def test_european_central_bank(self):
         item, decision = self.head("ea", "ecb.is261217~6ec8abb070.en.html", "Christine Lagarde")
         self.assertEqual(decision.co_speakers, ("Boris Vujčić",))
-        self.assertEqual((item.kind, item.published.at), ("press-conference", utc(2026, 12, 17, 14, 0)))
+        # The feed does not say which language the talk was given in, so the
+        # English page is one version, not the original.
+        self.assertEqual((item.kind, item.variant, item.published.at),
+                         ("press-conference", "version", utc(2026, 12, 17, 14, 0)))
         self.excluded("ea", "ecb.sp261221~52c73f342b.en.pdf", "non-head")
         self.excluded("ea", "ecb.pr261221_1~3342f1c4a1.en.html", "not-talk")
 
     def test_bank_of_canada(self):
         text, _ = self.head("ca", "/2026/12/financial-stability-in-the-age-of-ai/", "Tiff Macklem")
-        self.assertEqual((text.published.at, text.published.precision), (utc(2026, 12, 15, 19, 20, 3), "second"))
+        # The feed's clock is Eastern wall time labelled +00:00, which nothing
+        # on a text entry confirms; only its day is kept.
+        self.assertEqual((text.published.at, text.published.local_date, text.published.precision),
+                         (None, date(2026, 12, 15), "date"))
+        # The bank publishes English and French and calls neither the original.
         # The page names its French version, which joins the two as one talk.
-        self.assertEqual(text.refs, ("https://www.banqueducanada.ca/2026/12/la-stabilite-financiere-a-lere-de-lia",))
-        self.assertEqual(text.talk_ref, "boc:financial stability in the age of ai|2026-12-15")
-        # The webcast carries that speech; its feed time is when the stream was
-        # announced to start, not when anything was published.
-        webcast, _ = self.head("ca", "speech-greater-vancouver-board-of-trade-2026-12-15", "Tiff Macklem")
-        self.assertEqual(webcast.talk_ref, "boc:financial stability in the age of ai|2026-12-15")
-        self.assertEqual((webcast.formats, webcast.published.at, webcast.published.precision),
-                         (("video",), None, "date"))
-        # The questions from reporters afterwards are an event of their own.
-        availability, _ = self.head("ca", "media-availability-greater-vancouver-board-trade-2026-12-15", "Tiff Macklem")
-        self.assertIsNone(availability.talk_ref)
-        # A text's title names the talk only together with its day.
+        self.assertEqual((text.variant, text.refs),
+                         ("version", ("https://www.banqueducanada.ca/2026/12/la-stabilite-financiere-a-lere-de-lia",)))
+        # The summary page says it is one and links the full speech.
+        summary, _ = self.head("ca", "/2026/12/ai-brings-new-risks-to-financial-stability/", "Tiff Macklem")
+        self.assertEqual(summary.variant, "summary")
+        self.assertIn("https://www.bankofcanada.ca/2026/12/financial-stability-in-the-age-of-ai", summary.refs)
         opening, _ = self.head("ca", "opening-statement-2026-12-09", "Tiff Macklem")
-        self.assertEqual(opening.talk_ref, "boc:monetary policy decision press conference opening statement|2026-12-09")
-        # A webcast is not shown before its page has been read for a player.
-        self.excluded("ca", "speech-economic-club-of-canada-2026-11-24", "pending")
+        self.assertEqual(opening.refs, ("https://www.banqueducanada.ca/2026/12/declaration-preliminaire-2026-12-09",))
+        # Neither a webcast page nor the feed says whether a stream has played,
+        # so the webcast of that speech and the questions afterwards are not
+        # material, even days after their start.
+        self.excluded("ca", "speech-greater-vancouver-board-of-trade-2026-12-15", "upcoming")
+        self.excluded("ca", "media-availability-greater-vancouver-board-trade-2026-12-15", "upcoming")
+        self.excluded("ca", "speech-economic-club-of-canada-2026-11-24", "upcoming")
 
-    def test_bank_of_canada_feed_clock_needs_a_time_in_words_to_confirm_it(self):
-        # The feed labels Eastern wall-clock times +00:00; only the webcasts'
-        # "(14:35 (ET) approx.)" wording shows that. Without it the speech
-        # text's stamp proves only its day.
+    def test_bank_of_canada_webcast_stays_upcoming_across_its_start(self):
+        # The page embeds the same player before and after the stream; nothing
+        # authorised says it played. Announced "(14:35 (ET) approx.)" on 15 Dec.
         office = REGISTRY.office("ca")
         route = office.routes[0]
 
-        def without_times_in_words(url, **kwargs):
-            doc = REC.get(url, **kwargs)
-            return dataclasses.replace(doc, body=re.sub(rb" \(\d{1,2}:\d{2} \(ET\) approx\.\)", b"", doc.body))
+        def webcast(now):
+            ctx = Context(office=office, route=route, now=now, mode="check", _get=REC.get)
+            item = next(i for i in ADAPTERS[route.adapter](ctx)
+                        if "speech-greater-vancouver-board-of-trade-2026-12-15" in i.url)
+            return decide(office, item)
 
-        items = ADAPTERS[route.adapter](Context(office=office, route=route, now=NOW, mode="check",
-                                                _get=without_times_in_words))
-        text = next(i for i in items if "/2026/12/financial-stability-in-the-age-of-ai/" in i.url)
-        self.assertEqual((text.published.at, text.published.local_date, text.published.precision),
-                         (None, date(2026, 12, 15), "date"))
+        before, after = webcast(utc(2026, 12, 15, 19, 30)), webcast(utc(2026, 12, 15, 19, 40))
+        self.assertEqual((before.outcome, before.accepted), ("upcoming", False))
+        self.assertEqual((after.outcome, after.accepted), ("upcoming", False))
+        self.assertEqual(after.reason, "webcast: no page or feed shows whether its stream has played")
+        self.assertNotEqual(before.reason, after.reason)
 
     def test_bundesbank(self):
         item, _ = self.head("de", "aktuelle-wirtschafts-und-finanzthemen-1017890", "Joachim Nagel")
@@ -154,8 +160,38 @@ class Channels(unittest.TestCase):
         self.assertEqual((item.kind, item.formats), ("press-conference", ("text", "video")))
         self.excluded("ar", "swap-con-el-banco-popular-de-china", "not-talk")
         self.excluded("ar", "anuncio-jornadas-monetarias-y-bancarias-del-bcra-2026", "not-talk")
-        # The page credits the President of the Republic as "presidente": withheld, not guessed.
-        self.excluded("ar", "jornadas-monetarias-bancarias-2026-crecimiento", "ambiguous")
+        # A report of a conference that links the bank's video channel but
+        # carries neither remarks nor a player is news; the President of the
+        # Republic it names as "presidente" is not credited either.
+        self.excluded("ar", "jornadas-monetarias-bancarias-2026-crecimiento", "not-talk")
+
+    def test_bcra_conference_page_is_a_talk_only_with_material_and_a_credit(self):
+        office = REGISTRY.office("ar")
+        route = office.routes[0]
+        page_url = "https://www.bcra.gob.ar/noticias/conferencia-prensa-ipom-tercer-trimestre-2026/"
+        credit = ("La conferencia estuvo a cargo del presidente del BCRA, Santiago Bausili, "
+                  "acompañado por el vicepresidente, Vladimir Werning.")
+
+        def decision(edit):
+            def get(url, **kwargs):
+                doc = REC.get(url, **kwargs)
+                if url != page_url:
+                    return doc
+                return dataclasses.replace(doc, body=edit(doc.body.decode("utf-8")).encode("utf-8"))
+
+            ctx = Context(office=office, route=route, now=NOW, mode="check", _get=get)
+            return decide(office, next(i for i in ADAPTERS[route.adapter](ctx) if i.url == page_url))
+
+        # Without its player and the President's opening remarks the page keeps
+        # "Conferencia" in its title and its credit to Santiago Bausili.
+        bare = decision(lambda page: re.sub(
+            r"<iframe\b.*?</iframe>|<h2>Palabras iniciales del presidente</h2>", "", page, flags=re.S))
+        self.assertEqual((bare.outcome, bare.accepted), ("not-talk", False))
+        # The remarks under their heading, with the President named only as absent.
+        uncredited = decision(lambda page: page.replace(credit, (
+            "En ausencia del presidente del BCRA, Santiago Bausili, la conferencia estuvo a cargo "
+            "del vicepresidente, Vladimir Werning.")))
+        self.assertEqual((uncredited.outcome, uncredited.accepted), ("ambiguous", False))
 
     def test_reserve_bank_of_australia(self):
         item, _ = self.head("au", "mc-gov-2026-12-08", "Michele Bullock")
