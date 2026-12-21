@@ -40,7 +40,7 @@ def read_recorded(store, office_id, when, change=None):
     route = office.routes[0]
     items = ADAPTERS[route.adapter](Context(office=office, route=route, now=NOW, mode="poll", _get=REC.get))
     store.ensure_route(office, route, when)
-    store.apply_check(office, route, change(items) if change else items, mode="poll", started=when, now=when,
+    store.apply_check(office, route, change(items) if change else items, mode="poll", started=when, observed=when, clock=lambda: when,
                       next_due=when + timedelta(minutes=5), etag=None, last_modified=None,
                       tz_date=lambda instant: instant.date())
 

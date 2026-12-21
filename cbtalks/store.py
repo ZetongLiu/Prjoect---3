@@ -9,8 +9,8 @@ import json
 import os
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Iterable, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Iterable, Optional
 
 from .attribution import decide
 from .models import Decision, Item, Published
@@ -18,7 +18,7 @@ from .registry_types import Office, Route
 from .textutil import canonical_url
 from .verification import CREDIBLE_EXCLUSIONS
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS route_state(
   reconcile_due_at TEXT,
   gap_at TEXT,
   gap_kind TEXT,
+  gap_keys TEXT,
   gap_closed_at TEXT,
   head_example TEXT,
   head_example_at TEXT,
@@ -150,11 +151,13 @@ CREATE TABLE IF NOT EXISTS heartbeat(
 """
 
 # Outcomes that can change while the listing stays the same: time passes, a
-# detail page is read, a player appears, or the registry learns a name.
+# detail page is read or changes, or the registry learns a name.
 OPEN_OUTCOMES = frozenset({"pending", "upcoming", "ambiguous"})
 # Outcomes that only wait for more material and say nothing against a talk
 # already shown, so they never withdraw it.
 WAITING_OUTCOMES = frozenset({"pending", "upcoming"})
+# The outcome of an entry whose material did not exist yet when it was seen.
+NO_MATERIAL = "upcoming"
 
 
 def iso(dt: Optional[datetime]) -> Optional[str]:
@@ -169,6 +172,11 @@ def parse_iso(value: Optional[str]) -> Optional[datetime]:
     return datetime.fromisoformat(value)
 
 
+def _iso_ceil(dt: datetime) -> str:
+    """Whole seconds rounded up, so a row is never stamped readable before it was."""
+    return iso(dt + timedelta(microseconds=(1_000_000 - dt.microsecond) % 1_000_000))
+
+
 @dataclass
 class CheckOutcome:
     items: int
@@ -177,19 +185,26 @@ class CheckOutcome:
 
 
 def open_store(path: str) -> sqlite3.Connection:
+    """Open the worker's database, creating it when the file is new.
+
+    A file written by another version, including the first one, which kept no
+    schema version, is refused before anything in it is changed.
+    """
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     conn = sqlite3.connect(path, timeout=30, isolation_level=None)
     conn.row_factory = sqlite3.Row
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    found = conn.execute("SELECT value FROM meta WHERE key='schema'").fetchone() if "meta" in tables else None
+    if tables and (found is None or found[0] != SCHEMA_VERSION):
+        conn.close()
+        written = f"schema {found[0]}" if found else "no schema version"
+        raise RuntimeError(f"{path} was written by another version of cbtalks ({written}); "
+                           f"start a new database file")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA)
-    found = conn.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
-    if found is None:
+    if not tables:
         conn.execute("INSERT INTO meta(key, value) VALUES('schema', ?)", (SCHEMA_VERSION,))
-    elif found[0] != SCHEMA_VERSION:
-        conn.close()
-        raise RuntimeError(f"{path} was written by another version of cbtalks (schema {found[0]}); "
-                           f"start a new database file")
     return conn
 
 
@@ -280,23 +295,34 @@ class Store:
             )
 
     # ---------- talks ----------
-    def _find_talk(self, office_id: str, item: Item) -> Optional[int]:
+    def _join(self, office_id: str, item: Item, talk_id: Optional[int] = None) -> tuple[Optional[int], list[int]]:
+        """The talk this entry belongs to, and the talks merged into it.
+
+        An entry can link talks that arrived apart, as a speech summary that
+        links its full text does when both are already stored. They become
+        the one talk detected first, which keeps its first detection and
+        publication clock; the others' versions and references move to it.
+        """
         refs = _refs(item)
-        if not refs:
-            return None
-        marks = ",".join("?" * len(refs))
-        row = self.conn.execute(
-            f"SELECT talk_id FROM talk_refs WHERE office_id=? AND ref IN ({marks}) ORDER BY talk_id LIMIT 1",
-            (office_id, *refs),
-        ).fetchone()
-        return row[0] if row else None
-
-    def _add_refs(self, office_id: str, talk_id: int, item: Item) -> None:
-        for ref in _refs(item):
+        ids = {talk_id} if talk_id is not None else set()
+        if refs:
+            marks = ",".join("?" * len(refs))
+            ids.update(r[0] for r in self.conn.execute(
+                f"SELECT DISTINCT talk_id FROM talk_refs WHERE office_id=? AND ref IN ({marks})", (office_id, *refs)))
+        if not ids:
+            return None, []
+        keep, *merged = [r[0] for r in self.conn.execute(
+            f"SELECT id FROM talks WHERE id IN ({','.join('?' * len(ids))}) ORDER BY first_seen_at, id", tuple(ids))]
+        for other in merged:
+            self.conn.execute("UPDATE variants SET talk_id=? WHERE talk_id=?", (keep, other))
+            self.conn.execute("UPDATE talk_refs SET talk_id=? WHERE talk_id=?", (keep, other))
+            self.conn.execute("DELETE FROM talks WHERE id=?", (other,))
+        for ref in refs:
             self.conn.execute("INSERT OR IGNORE INTO talk_refs(office_id, ref, talk_id) VALUES(?,?,?)",
-                              (office_id, ref, talk_id))
+                              (office_id, ref, keep))
+        return keep, merged
 
-    def _refresh(self, talk_id: int, now: datetime) -> None:
+    def _refresh(self, talk_id: int, stamp: str) -> None:
         """Show the talk through its preferred live version, and count the change.
 
         The version the bank marks as the original is preferred, then the one
@@ -312,7 +338,7 @@ class Store:
         if not live:
             self.conn.execute(
                 "UPDATE talks SET withdrawn_at=COALESCE(withdrawn_at, ?), revision=revision+1, updated_at=? WHERE id=?",
-                (iso(now), iso(now), talk_id),
+                (stamp, stamp, talk_id),
             )
             return
         shown = live[0]
@@ -321,7 +347,7 @@ class Store:
             """UPDATE talks SET title=?, url=?, language=?, kind=?, speaker=?, role=?, co_speakers=?,
                event_date=?, withdrawn_at=NULL, revision=revision+1, updated_at=? WHERE id=?""",
             (shown["title"], shown["url"], shown["language"], shown["kind"], shown["speaker"], shown["role"],
-             shown["co_speakers"], event, iso(now), talk_id),
+             shown["co_speakers"], event, stamp, talk_id),
         )
 
     def _is_historical(self, since: Optional[datetime], item: Item, tz_date) -> bool:
@@ -343,7 +369,8 @@ class Store:
         *,
         mode: str,
         started: datetime,
-        now: datetime,
+        observed: datetime,
+        clock: Callable[[], datetime],
         next_due: datetime,
         etag: Optional[str],
         last_modified: Optional[str],
@@ -355,26 +382,31 @@ class Store:
         catch-up). Each listing's first complete reading is a baseline:
         everything on it is historical. Later readings make a new entry a fresh
         detection, with the previous complete reading of the main listing as
-        its last known absence. Rows become readable when this transaction
-        commits, which is when they are stamped available.
+        its last known absence.
+
+        observed is when the reading saw its entries: their first detection.
+        Rows become readable when this transaction commits, so they are
+        stamped available from clock() read after the write lock is held and
+        every row is written, never from a time taken before.
         """
         items = list(items)
         poll = mode == "poll"
-        state = self.route_state(route.id)
-        since = parse_iso(state[("monitor_since" if poll else "reconcile_since")]) if state else None
-        previous = parse_iso(state[("last_success_at" if poll else "last_reconcile_at")]) if state else None
-        baseline = since is None
-        # Publication before monitoring began makes an entry historical on any listing.
-        monitor_since = parse_iso(state["monitor_since"]) if state else None
-        pub_since = monitor_since or since
-        stamp = iso(now)
+        seen = iso(observed)
         created: list[int] = []
         touched: set[int] = set()
+        fresh_variants: list[int] = []
         accepted = 0
         head_example = exclusion_example = None
         open_items = 0
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
+            state = self.route_state(route.id)
+            since = parse_iso(state[("monitor_since" if poll else "reconcile_since")]) if state else None
+            previous = parse_iso(state[("last_success_at" if poll else "last_reconcile_at")]) if state else None
+            baseline = since is None
+            # Publication before monitoring began makes an entry historical on any listing.
+            monitor_since = parse_iso(state["monitor_since"]) if state else None
+            pub_since = monitor_since or since
             for item in items:
                 decision = decide(office, item)
                 if decision.outcome in OPEN_OUTCOMES:
@@ -394,7 +426,7 @@ class Store:
                        credit=excluded.credit, kind=excluded.kind, outcome=excluded.outcome, reason=excluded.reason,
                        last_seen_at=excluded.last_seen_at""",
                     (route.id, item.key, item.url, item.title, item.credit, item.kind,
-                     decision.outcome, decision.reason, stamp, stamp),
+                     decision.outcome, decision.reason, seen, seen),
                 )
                 existing = self.conn.execute(
                     "SELECT * FROM variants WHERE route_id=? AND item_key=?", (route.id, item.key)
@@ -404,7 +436,7 @@ class Store:
                     # qualifies is withdrawn; one only waiting for material is not.
                     if existing and existing["withdrawn_at"] is None and decision.outcome not in WAITING_OUTCOMES:
                         self.conn.execute("UPDATE variants SET withdrawn_at=?, last_seen_at=? WHERE id=?",
-                                          (stamp, stamp, existing["id"]))
+                                          (seen, seen, existing["id"]))
                         touched.add(existing["talk_id"])
                     continue
                 accepted += 1
@@ -417,19 +449,27 @@ class Store:
                            co_speakers=?, event_date=?, formats=?, last_seen_at=?, withdrawn_at=NULL WHERE id=?""",
                         (shown["title"], shown["url"], canonical_url(item.url), shown["language"], shown["kind"],
                          shown["speaker"], shown["role"], shown["co_speakers"], shown["event_date"],
-                         shown["formats"], stamp, existing["id"]),
+                         shown["formats"], seen, existing["id"]),
                     )
-                    self._add_refs(office.id, existing["talk_id"], item)
-                    if changed:
-                        touched.add(existing["talk_id"])
+                    talk_id, merged = self._join(office.id, item, existing["talk_id"])
+                    touched.difference_update(merged)
+                    created = [t for t in created if t not in merged]
+                    if changed or merged:
+                        touched.add(talk_id)
                     continue
-                talk_id = self._find_talk(office.id, item)
+                talk_id, merged = self._join(office.id, item)
+                touched.difference_update(merged)
+                created = [t for t in created if t not in merged]
                 if talk_id is None:
                     historical = (
                         baseline
                         or self._is_historical(pub_since, item, tz_date)
-                        # Listed, still waiting for material, at the baseline.
-                        or (prior is not None and parse_iso(prior["first_seen_at"]) <= since)
+                        # Listed by the baseline with its material already
+                        # there, only not yet decided. An entry whose material
+                        # had not appeared yet (a notice, a stream not known to
+                        # have played) is new when its material comes.
+                        or (prior is not None and prior["outcome"] != NO_MATERIAL
+                            and parse_iso(prior["first_seen_at"]) <= since)
                     )
                     # The material was missing from the previous complete reading
                     # of the main listing and is there now: that brackets when
@@ -439,48 +479,56 @@ class Store:
                     cur = self.conn.execute(
                         """INSERT INTO talks(office_id, speaker, role, co_speakers, title, language, kind, url, event_date,
                            published_at, published_local_date, published_precision, published_provenance,
-                           first_seen_at, available_at, updated_at, historical, found_by, bound_absent_at, bound_present_at)
-                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           first_seen_at, historical, found_by, bound_absent_at, bound_present_at)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (office.id, shown["speaker"], shown["role"], shown["co_speakers"],
                          item.title, item.language, item.kind, item.url, shown["event_date"],
-                         *_pub_cols(item.published), stamp, stamp, stamp, 1 if historical else 0,
+                         *_pub_cols(item.published), seen, 1 if historical else 0,
                          "baseline" if baseline else mode,
-                         iso(previous) if bounded else None, stamp if bounded else None),
+                         iso(previous) if bounded else None, seen if bounded else None),
                     )
                     talk_id = cur.lastrowid
                     created.append(talk_id)
+                    self._join(office.id, item, talk_id)
                 touched.add(talk_id)
-                self.conn.execute(
+                cur = self.conn.execute(
                     """INSERT INTO variants(talk_id, route_id, item_key, url, canonical_url, title, language, variant,
                        kind, formats, speaker, role, co_speakers, event_date, published_at, published_local_date,
-                       published_precision, published_provenance, first_seen_at, available_at, last_seen_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       published_precision, published_provenance, first_seen_at, last_seen_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (talk_id, route.id, item.key, item.url, canonical_url(item.url), item.title, item.language,
                      item.variant, item.kind, shown["formats"], shown["speaker"], shown["role"], shown["co_speakers"],
-                     shown["event_date"], *_pub_cols(item.published), stamp, stamp, stamp),
+                     shown["event_date"], *_pub_cols(item.published), seen, seen),
                 )
-                self._add_refs(office.id, talk_id, item)
+                fresh_variants.append(cur.lastrowid)
+            # Every row of this reading is written and the lock is held, so the
+            # clock now reads when they can first be read, short of the commit.
+            ready = _iso_ceil(clock())
             for talk_id in sorted(touched):
-                self._refresh(talk_id, now)
+                self._refresh(talk_id, ready)
             if created:
                 # A talk is created at revision 1; the refresh above counted it once.
+                self.conn.execute(f"UPDATE talks SET revision=1, available_at=? WHERE id IN ({','.join('?' * len(created))})",
+                                  (ready, *created))
+            if fresh_variants:
                 self.conn.execute(
-                    f"UPDATE talks SET revision=1 WHERE id IN ({','.join('?' * len(created))})", created)
-            self._update_route(route, state, poll, items, started, now, next_due, etag, last_modified,
+                    f"UPDATE variants SET available_at=? WHERE id IN ({','.join('?' * len(fresh_variants))})",
+                    (ready, *fresh_variants))
+            self._update_route(route, state, poll, items, started, observed, next_due, etag, last_modified,
                                open_items, head_example, exclusion_example)
             self.conn.execute(
                 "INSERT INTO checks(route_id, mode, started_at, finished_at, ok, items, new_talks) VALUES(?,?,?,?,1,?,?)",
-                (route.id, mode, iso(started), stamp, len(items), len(created)),
+                (route.id, mode, iso(started), seen, len(items), len(created)),
             )
         return CheckOutcome(items=len(items), new_talks=created, accepted=accepted)
 
     def _update_route(self, route: Route, state, poll: bool, items: list[Item], started: datetime, now: datetime,
                       next_due: datetime, etag, last_modified, open_items: int, head_example, exclusion_example):
         stamp = iso(now)
+        keys = sorted({i.key for i in items})
         if poll:
-            keys = sorted({i.key for i in items})
-            before = set(json.loads(state["last_keys"])) if state and state["last_keys"] else set()
-            gap = bool(before) and not before.intersection(keys)
+            before = json.loads(state["last_keys"]) if state and state["last_keys"] else []
+            gap = bool(before) and not set(before).intersection(keys)
             self.conn.execute(
                 """UPDATE route_state SET last_attempt_at=?, last_success_at=?, consecutive_failures=0,
                    next_due_at=?, etag=?, last_modified=?, last_item_count=?, last_keys=?, open_items=?,
@@ -491,22 +539,29 @@ class Store:
             if gap:
                 # Nothing on this reading was on the one before, so entries may
                 # have come and gone in between. Deeper listings are read at
-                # once to catch up; without them the gap stays reported.
+                # once to catch up; without them the gap stays reported. The
+                # entries from before the gap are kept to recognise a catch-up
+                # that reaches back to them.
                 self.conn.execute(
-                    """UPDATE route_state SET gap_at=?, gap_kind=?, gap_closed_at=NULL,
+                    """UPDATE route_state SET gap_at=?, gap_kind=?, gap_keys=?, gap_closed_at=NULL,
                        reconcile_due_at=CASE WHEN ? THEN ? ELSE reconcile_due_at END WHERE route_id=?""",
                     (stamp, "no overlap" if route.reconcile_urls else "first page only",
-                     1 if route.reconcile_urls else 0, stamp, route.id),
+                     json.dumps(before, ensure_ascii=False), 1 if route.reconcile_urls else 0, stamp, route.id),
                 )
         else:
+            # A catch-up closes a gap only when it started after the gap and
+            # its deeper listings reach an entry from before it; one that reads
+            # only newer entries leaves the gap open.
+            reached = bool(state and state["gap_at"] and not state["gap_closed_at"]
+                           and parse_iso(state["gap_at"]) <= started
+                           and set(json.loads(state["gap_keys"] or "[]")).intersection(keys))
             self.conn.execute(
                 """UPDATE route_state SET reconcile_attempt_at=?, last_reconcile_at=?, reconcile_failures=0,
                    reconcile_error=NULL, reconcile_error_kind=NULL, reconcile_error_at=NULL, reconcile_due_at=?,
                    reconcile_since=COALESCE(reconcile_since, ?),
-                   gap_closed_at=CASE WHEN gap_at IS NOT NULL AND gap_closed_at IS NULL AND gap_at<=? THEN ?
-                                      ELSE gap_closed_at END
+                   gap_closed_at=CASE WHEN ? THEN ? ELSE gap_closed_at END
                    WHERE route_id=?""",
-                (iso(started), stamp, iso(next_due), stamp, iso(started), stamp, route.id),
+                (iso(started), stamp, iso(next_due), stamp, 1 if reached else 0, stamp, route.id),
             )
         if head_example:
             self.conn.execute("UPDATE route_state SET head_example=?, head_example_at=? WHERE route_id=?",

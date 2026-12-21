@@ -7,6 +7,7 @@ material. Readings are the Bank of England's and the ECB's recorded feeds.
 """
 import os
 import shutil
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -75,8 +76,8 @@ class Schedule(unittest.TestCase):
             self.clock.advance(60)
             worker.step(timeout=0.2)  # nothing new is started for the bank still reading
             self.assertEqual(sum(1 for url, _ in self.calls if "bankofengland" in url), 1)
-            self.release.set()
             self.clock.advance(60)
+            self.release.set()
             worker.step(timeout=5)
         finally:
             worker.pool.shutdown(wait=True)
@@ -93,6 +94,53 @@ class Schedule(unittest.TestCase):
         worker.run_once()
         etags = [etag for url, etag in self.calls if url == "https://www.bankofengland.co.uk/rss/speeches"]
         self.assertEqual(etags, [None, '"v1"'])
+
+
+class Readability(unittest.TestCase):
+    """The 15-minute target ends when a talk can be read, so the readable
+    moment is stamped once the reading holds the write lock and has written
+    every row, not when the reading saw the page."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.path = os.path.join(self.tmp, "cbtalks.sqlite3")
+        self.store = Store(open_store(self.path))
+        self.clock = FakeClock(NOW)
+        self.uk = REGISTRY.office("uk")
+
+    def tearDown(self):
+        self.store.conn.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_reading_held_behind_the_write_lock_is_readable_only_when_written(self):
+        worker = Worker(Registry([self.uk]), self.store,
+                        lambda url, etag=None, last_modified=None, allow=None: REC.get(url, allow=allow), self.clock,
+                        parallel=1)
+        reading = worker.read(self.uk, self.uk.routes[0], "poll", NOW)  # the page is seen at NOW
+        self.clock.advance(60)  # the worker gets to it a minute later
+        locked, waiting = threading.Event(), threading.Event()
+
+        def hold_the_lock_past_minute_15():
+            other = sqlite3.connect(self.path, isolation_level=None)
+            other.execute("BEGIN IMMEDIATE")
+            locked.set()
+            waiting.wait(10)
+            self.clock.advance(16 * 60)
+            other.execute("COMMIT")
+            other.close()
+
+        holder = threading.Thread(target=hold_the_lock_past_minute_15)
+        holder.start()
+        locked.wait(10)
+        # Called as the worker's BEGIN IMMEDIATE starts, before it waits for the lock.
+        self.store.conn.set_trace_callback(lambda sql: waiting.set() if sql == "BEGIN IMMEDIATE" else None)
+        try:
+            worker.record(reading)
+        finally:
+            self.store.conn.set_trace_callback(None)
+            holder.join(10)
+        seen = {tuple(r) for r in self.store.conn.execute("SELECT first_seen_at, available_at FROM talks")}
+        self.assertEqual(seen, {(iso(NOW), iso(NOW + timedelta(minutes=17)))})
 
 
 if __name__ == "__main__":

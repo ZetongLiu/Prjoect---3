@@ -40,6 +40,7 @@ class Reading:
     route: Route
     mode: str
     started: datetime
+    observed: Optional[datetime] = None  # when the reading finished seeing its entries
     items: Optional[list] = None
     error: Optional[FetchError | ShapeError | Exception] = None
     headers: Optional[dict] = None
@@ -124,6 +125,7 @@ class Worker:
         try:
             reading.items = ADAPTERS[route.adapter](ctx)
             reading.headers = ctx.main_headers
+            reading.observed = self.clock.now()
         except (FetchError, ShapeError) as err:
             reading.error = err
         except Exception as err:  # an adapter bug must not stop the other banks
@@ -165,7 +167,8 @@ class Worker:
             return []
         headers = reading.headers or {}
         outcome = self.store.apply_check(
-            reading.office, route, reading.items or [], mode=reading.mode, started=reading.started, now=now,
+            reading.office, route, reading.items or [], mode=reading.mode, started=reading.started,
+            observed=reading.observed or now, clock=self.clock.now,
             next_due=now + (RECONCILE_EVERY if catch_up else timedelta(seconds=route.interval_s)),
             etag=headers.get("etag"), last_modified=headers.get("last-modified"),
             tz_date=_local_date_fn(route.tz),

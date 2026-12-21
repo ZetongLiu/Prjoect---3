@@ -12,6 +12,7 @@ uses Banca d'Italia's recorded main and yearly listings.
 """
 import os
 import shutil
+import sqlite3
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -67,7 +68,7 @@ class Readings(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def read(self, office, route, items, when, mode="poll"):
-        return self.store.apply_check(office, route, items, mode=mode, started=when, now=when,
+        return self.store.apply_check(office, route, items, mode=mode, started=when, observed=when, clock=lambda: when,
                                       next_due=when + timedelta(minutes=5), etag=None, last_modified=None,
                                       tz_date=lambda instant: instant.date())
 
@@ -106,6 +107,42 @@ class Corrections(Readings):
         self.ecb([ecb_entry("a")], 400)
         self.ecb([ecb_entry("a", formats=())], 405)
         self.assertIsNone(self.talks()[0]["withdrawn_at"])
+
+
+class Files(unittest.TestCase):
+    def test_database_of_the_first_version_is_refused_untouched(self):
+        # The first version kept no schema version in meta and had no talk_refs.
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "cbtalks.sqlite3")
+        old = sqlite3.connect(path)
+        old.executescript("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);"
+                          "CREATE TABLE talks(id INTEGER PRIMARY KEY, office_id TEXT NOT NULL);")
+        old.close()
+        with self.assertRaises(RuntimeError):
+            open_store(path)
+        check = sqlite3.connect(path)
+        tables = {r[0] for r in check.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        check.close()
+        self.assertEqual(tables, {"meta", "talks"})
+
+
+class Baseline(Readings):
+    """Entries already listed when monitoring starts are history unless their material came later."""
+
+    def test_material_appearing_after_the_baseline_is_a_new_talk(self):
+        # Listed at the baseline with nothing linked yet, a notice; its text
+        # appears later, a release made while monitoring.
+        self.ecb([ecb_entry("a", formats=())], 0)
+        self.ecb([ecb_entry("a")], 400)
+        talk = self.talks()[0]
+        self.assertEqual((talk["historical"], talk["first_seen_at"]), (0, iso(START + timedelta(minutes=400))))
+
+    def test_entry_undecided_at_the_baseline_stays_history_when_decided(self):
+        # Its text was already there at the baseline; only the credit was missing.
+        self.ecb([ecb_entry("a", speaker="")], 0)
+        self.ecb([ecb_entry("a")], 400)
+        self.assertEqual(self.talks()[0]["historical"], 1)
 
 
 class Versions(Readings):
@@ -197,8 +234,12 @@ class CatchUp(Readings):
         state = self.state()
         self.assertEqual((state["gap_kind"], state["reconcile_due_at"], state["gap_closed_at"]),
                          ("no overlap", iso(START + timedelta(minutes=5)), None))
-        self.fed([fed_entry("b", date(2026, 11, 21))], 6, mode="reconcile")
-        self.assertEqual(self.state()["gap_closed_at"], iso(START + timedelta(minutes=6)))
+        # A deeper reading that answers but holds only entries newer than the
+        # gap cannot show what came and went in it.
+        self.fed([fed_entry("c", date(2026, 12, 1)), fed_entry("e", date(2026, 11, 30))], 6, mode="reconcile")
+        self.assertIsNone(self.state()["gap_closed_at"])
+        self.fed([fed_entry("e", date(2026, 11, 30)), fed_entry("b", date(2026, 11, 21))], 7, mode="reconcile")
+        self.assertEqual(self.state()["gap_closed_at"], iso(START + timedelta(minutes=7)))
 
     def test_gap_on_a_route_with_only_one_listing_stays_reported(self):
         self.ecb([ecb_entry("a")], 0)

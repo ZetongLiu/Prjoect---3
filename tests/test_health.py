@@ -42,7 +42,7 @@ class Coverage(unittest.TestCase):
         office = REGISTRY.office(office_id)
         route = office.routes[0]
         items = ADAPTERS[route.adapter](Context(office=office, route=route, now=NOW, mode="poll", _get=REC.get))[entries]
-        self.store.apply_check(office, route, items, mode="poll", started=when, now=when,
+        self.store.apply_check(office, route, items, mode="poll", started=when, observed=when, clock=lambda: when,
                                next_due=when + timedelta(seconds=route.interval_s), etag=None, last_modified=None,
                                tz_date=lambda instant: instant.date())
 

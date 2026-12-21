@@ -72,12 +72,15 @@ def _coverage(terms: list[Head], span: tuple[date, date]) -> str:
 
 
 def decide(office: Office, item: Item) -> Decision:
+    # upcoming: the material does not exist yet, or nothing shows that it does;
+    # pending: it may exist, but a page that would show it is not read yet.
     if item.upcoming:
-        return Decision(False, "upcoming", reason="scheduled event or stream with no material yet")
+        return Decision(False, "upcoming",
+                        reason=item.extra.get("no_material") or "scheduled event or stream with no material yet")
     if item.extra.get("pending"):
         return Decision(False, "pending", reason=item.extra["pending"])
     if not item.formats:
-        return Decision(False, "pending", reason="listed with no text or recording yet")
+        return Decision(False, "upcoming", reason="listed with no text or recording yet")
     if item.kind in NON_TALK_KINDS:
         outcome = "notice" if item.kind == "notice" else "not-talk"
         return Decision(False, outcome, reason=f"entry kind is {item.kind}")
