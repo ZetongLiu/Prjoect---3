@@ -185,8 +185,9 @@ class Report(unittest.TestCase):
 
 class NearestRank(unittest.TestCase):
     def test_nearest_rank_picks_a_measured_value(self):
-        self.assertEqual(nearest_rank([300, 60, 1200, 120], 50), 120)
-        self.assertEqual(nearest_rank([300, 60, 1200, 120], 95), 1200)
+        # Nearest rank is the ceiling of P/100 x N: the 3rd of 5 for p50, the 5th for p95.
+        self.assertEqual(nearest_rank([300, 60, 1200, 120, 600], 50), 300)
+        self.assertEqual(nearest_rank([300, 60, 1200, 120, 600], 95), 1200)
         self.assertIsNone(nearest_rank([], 50))
 
 

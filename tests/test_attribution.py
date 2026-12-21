@@ -109,7 +109,7 @@ class Names(unittest.TestCase):
 
     def test_a_link_that_is_not_a_web_address_is_withheld(self):
         item = dataclasses.replace(entry("us", [("Warsh", "")], date(2026, 12, 3)),
-                                   url="javascript:location='https://www.federalreserve.gov/'")
+                                   url="javascript://www.federalreserve.gov/%0Aalert(document.domain)")
         self.assertEqual(decide(REGISTRY.office("us"), item).outcome, "ambiguous")
 
 

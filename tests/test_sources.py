@@ -6,6 +6,8 @@ minimal fixtures. The pages were recorded with
 `cbtalks check-sources --record tests/fixtures/sources`; every expected value
 below was read off those pages by hand.
 """
+import dataclasses
+import re
 import unittest
 from datetime import date, datetime, timezone
 from functools import lru_cache
@@ -91,6 +93,23 @@ class Channels(unittest.TestCase):
         self.assertEqual(opening.talk_ref, "boc:monetary policy decision press conference opening statement|2026-12-09")
         # A webcast is not shown before its page has been read for a player.
         self.excluded("ca", "speech-economic-club-of-canada-2026-11-24", "pending")
+
+    def test_bank_of_canada_feed_clock_needs_a_time_in_words_to_confirm_it(self):
+        # The feed labels Eastern wall-clock times +00:00; only the webcasts'
+        # "(14:35 (ET) approx.)" wording shows that. Without it the speech
+        # text's stamp proves only its day.
+        office = REGISTRY.office("ca")
+        route = office.routes[0]
+
+        def without_times_in_words(url, **kwargs):
+            doc = REC.get(url, **kwargs)
+            return dataclasses.replace(doc, body=re.sub(rb" \(\d{1,2}:\d{2} \(ET\) approx\.\)", b"", doc.body))
+
+        items = ADAPTERS[route.adapter](Context(office=office, route=route, now=NOW, mode="check",
+                                                _get=without_times_in_words))
+        text = next(i for i in items if "/2026/12/financial-stability-in-the-age-of-ai/" in i.url)
+        self.assertEqual((text.published.at, text.published.local_date, text.published.precision),
+                         (None, date(2026, 12, 15), "date"))
 
     def test_bundesbank(self):
         item, _ = self.head("de", "aktuelle-wirtschafts-und-finanzthemen-1017890", "Joachim Nagel")
