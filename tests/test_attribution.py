@@ -68,9 +68,10 @@ class Titles(unittest.TestCase):
         self.assertEqual((decision.outcome, decision.speaker), ("head", "Kazuo Ueda"))
 
     def test_head_title_beside_an_unregistered_name_is_withheld(self):
-        # The Bank of Korea before its registry knew the Governor who took office on 2026-04-21.
+        # The Bank of Korea before its registry knew the Governor who took office on 2026-04-21:
+        # it still lists his predecessor as serving, whom the title alone would credit.
         kr = REGISTRY.office("kr")
-        outdated = dataclasses.replace(kr, heads=kr.heads[:1])
+        outdated = dataclasses.replace(kr, heads=(dataclasses.replace(kr.heads[0], until=None),))
         decision = decide(outdated, entry("kr", [("신현송", "총재")], date(2026, 12, 15)))
         self.assertEqual(decision.outcome, "ambiguous")
         self.assertFalse(decision.accepted)
@@ -127,8 +128,10 @@ class PostingDates(unittest.TestCase):
         self.assertEqual(decision.outcome, "ambiguous")
 
     def test_a_stated_delivery_day_decides_the_term(self):
-        decision = decide(self.kr, entry("kr", [("신현송", "총재")], date(2026, 5, 4)))
-        self.assertEqual((decision.outcome, decision.speaker), ("head", "Hyun Song Shin"))
+        # Given by the outgoing Governor on 15 April, posted on 25 April under his successor.
+        item = dataclasses.replace(entry("kr", [("이창용", "총재")], date(2026, 4, 25)), event_date=date(2026, 4, 15))
+        decision = decide(self.kr, item)
+        self.assertEqual((decision.outcome, decision.speaker), ("head", "Rhee Chang-yong"))
 
     def test_a_posting_date_more_than_30_days_into_a_term_credits_the_head(self):
         decision = decide(self.kr, entry("kr", [("신현송", "총재")], date(2026, 5, 22), delivered=False))

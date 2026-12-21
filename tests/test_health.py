@@ -54,7 +54,7 @@ class Coverage(unittest.TestCase):
         return office["routes"][0]["catch_up"]["status"]
 
     def test_channel_never_read_is_unverified(self):
-        self.assertEqual(self.status(NOW)["uk"][0], "unverified")
+        self.assertEqual(self.status(NOW)["uk"], ("unverified", "not read yet"))
 
     def test_office_without_a_channel_is_unverified_with_its_reason(self):
         status, reason = self.status(NOW)["sa"]
