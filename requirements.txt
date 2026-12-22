@@ -1,0 +1,2 @@
+# Time zone data for Windows, which has none of its own; Linux and macOS use the system's.
+tzdata
