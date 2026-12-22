@@ -353,13 +353,15 @@ async function loadFreshness() {
     <td>${pct(o.share_within_target)}</td><td>${p(o.p50_seconds)} / ${p(o.p95_seconds)}</td>
     <td class="${resultCls(o.result)}">${esc(o.result)}</td><td>${o.unknown_clock}</td><td>${o.missed_by_frequent_check}</td></tr>`;
   const o = f.overall;
+  // The panel is rebuilt on every refresh; a breakdown the reader opened stays open.
+  const open = $("freshness").querySelector("details")?.open ? " open" : "";
   $("freshness").innerHTML = `<b>Freshness, last ${f.window_days} days.</b> Target: readable within ${f.target_seconds / 60} min
     of the bank's stated publication time for ${f.goal_share * 100}% of measured talks; fewer than ${f.minimum_evidence}
     measured is insufficient evidence. Overall: <span class="${resultCls(o.result)}">${esc(o.result)}</span>,
     ${pct(o.share_within_target)} (${o.within_target} of ${o.measured} measured; ${o.eligible} eligible).
     ${o.unknown_clock} without an exact publication time · ${f.talks_from_unverified_sources} from offices not yet verified ·
     ${f.incomplete_catch_up.length} routes with an incomplete catch-up.
-    <details><summary>By bank</summary><table><thead><tr><th>Bank</th><th>Measured of eligible</th><th>Within target</th>
+    <details${open}><summary>By bank</summary><table><thead><tr><th>Bank</th><th>Measured of eligible</th><th>Within target</th>
     <th>p50 / p95</th><th>Result</th><th>No exact time</th><th>Missed by the frequent check</th></tr></thead><tbody>` +
     row("All banks", o) + Object.values(f.by_office).map(b => row(b.bank, b)).join("") +
     `</tbody></table></details>`;
