@@ -1,3 +1,8 @@
+# Current web and limitations
+bis.org/cbspeeches, not comprehensive, selected by topic relavance
+RoboMacro, updated not fast enough
+others, either only archive no updating or only cover feds or certain central banks
+
 # Central bank talks tracker
 
 `cbtalks` watches the official channels of 20 central bank heads - the
