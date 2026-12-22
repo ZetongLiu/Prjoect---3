@@ -224,6 +224,7 @@ PAGE = r"""<!doctype html>
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { color: var(--muted); font-weight: 500; }
+  td.date { white-space: nowrap; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; margin: 10px 0; }
   details summary { cursor: pointer; }
 </style>
@@ -337,7 +338,7 @@ async function loadCoverage() {
     data.offices.map(o => `<tr><td>${esc(o.bank)}<br><span class="muted">${esc(o.jurisdiction)} · ${esc(o.title)}</span></td>
       <td class="${o.status}">${esc(o.status)}</td>
       <td>${esc(when(o.routes.map(r => r.last_success_at).filter(Boolean).sort().pop()))}</td>
-      <td>${esc(o.latest_talk ? o.latest_talk.slice(0, 10) : "")}</td>
+      <td class="date">${esc(o.latest_talk ? o.latest_talk.slice(0, 10) : "")}</td>
       <td class="muted">${esc(o.reason)}${o.unread ? `<br>Not read: ${esc(o.unread)}` : ""}${
         o.routes.map(r => r.catch_up.status.startsWith("incomplete") ? `<br>Catch-up ${esc(r.catch_up.status)}` : "").join("")}</td></tr>`).join("") +
     `</tbody></table>`;
