@@ -266,17 +266,21 @@ const ago = (iso, ref) => { if (!iso) return ""; const s = (new Date(ref) - new 
 const link = (url, text) => /^https?:\/\//i.test(url || "") ?
   `<a href="${esc(url)}" rel="noopener noreferrer" target="_blank">${esc(text)}</a>` : esc(text);
 
+// Panels are rebuilt on every refresh; a list the reader opened stays open, found again by its key.
+const openKeys = (panel) => new Set([...panel.querySelectorAll("details[open]")].map(d => d.dataset.key));
+const keyed = (opened, key) => `data-key="${esc(key)}"${opened.has(key) ? " open" : ""}`;
+
 function publication(p) {
   if (p.at) return `${esc(when(p.at))} <span class="muted">(to the ${esc(p.precision)})</span>`;
   if (p.local_date) return `${esc(p.local_date)} <span class="muted">(date only)</span>`;
   return `<span class="muted">not stated</span>`;
 }
 
-function talkHtml(t) {
+function talkHtml(t, opened) {
   const fresh = !firstLoad && !seen.has(t.id);
   seen.add(t.id);
   const co = t.co_speakers.length ? `, with ${esc(t.co_speakers.join(", "))}` : "";
-  const variants = t.variants.length > 1 ? `<details><summary class="muted">${t.variants.length} versions</summary><ul>` +
+  const variants = t.variants.length > 1 ? `<details ${keyed(opened, "versions-" + t.id)}><summary class="muted">${t.variants.length} versions</summary><ul>` +
     t.variants.map(v => `<li>${link(v.url, v.title)}
       <span class="muted">${esc(v.language)} · ${esc(v.variant)} · ${esc(v.formats.join(", "))} · first seen ${esc(when(v.first_seen_at))}</span></li>`).join("") +
     `</ul></details>` : "";
@@ -321,7 +325,8 @@ async function loadTalks() {
   knownSpeakers = data.speakers;
   if ($("bank").length === 1) fillSelect($("bank"), data.offices.map(o => [o.id, `${o.bank} (${o.jurisdiction})`]), true);
   fillSelect($("speaker"), data.speakers.filter(s => !bank || s.office === bank).map(s => [s.speaker, s.speaker]), true);
-  $("talks").innerHTML = data.talks.length ? data.talks.map(talkHtml).join("") :
+  const opened = openKeys($("talks"));
+  $("talks").innerHTML = data.talks.length ? data.talks.map(t => talkHtml(t, opened)).join("") :
     `<p class="muted">No talks yet. A talk published before monitoring began only shows with the box above ticked.</p>`;
   firstLoad = false;
 }
@@ -353,15 +358,14 @@ async function loadFreshness() {
     <td>${pct(o.share_within_target)}</td><td>${p(o.p50_seconds)} / ${p(o.p95_seconds)}</td>
     <td class="${resultCls(o.result)}">${esc(o.result)}</td><td>${o.unknown_clock}</td><td>${o.missed_by_frequent_check}</td></tr>`;
   const o = f.overall;
-  // The panel is rebuilt on every refresh; a breakdown the reader opened stays open.
-  const open = $("freshness").querySelector("details")?.open ? " open" : "";
+  const opened = openKeys($("freshness"));
   $("freshness").innerHTML = `<b>Freshness, last ${f.window_days} days.</b> Target: readable within ${f.target_seconds / 60} min
     of the bank's stated publication time for ${f.goal_share * 100}% of measured talks; fewer than ${f.minimum_evidence}
     measured is insufficient evidence. Overall: <span class="${resultCls(o.result)}">${esc(o.result)}</span>,
     ${pct(o.share_within_target)} (${o.within_target} of ${o.measured} measured; ${o.eligible} eligible).
     ${o.unknown_clock} without an exact publication time · ${f.talks_from_unverified_sources} from offices not yet verified ·
     ${f.incomplete_catch_up.length} routes with an incomplete catch-up.
-    <details${open}><summary>By bank</summary><table><thead><tr><th>Bank</th><th>Measured of eligible</th><th>Within target</th>
+    <details ${keyed(opened, "by-bank")}><summary>By bank</summary><table><thead><tr><th>Bank</th><th>Measured of eligible</th><th>Within target</th>
     <th>p50 / p95</th><th>Result</th><th>No exact time</th><th>Missed by the frequent check</th></tr></thead><tbody>` +
     row("All banks", o) + Object.values(f.by_office).map(b => row(b.bank, b)).join("") +
     `</tbody></table></details>`;
